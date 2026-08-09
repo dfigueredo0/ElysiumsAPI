@@ -1,0 +1,27 @@
+{
+  "required": true,
+  "package": "studio.elysium.api.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": [],
+  "client": [
+    "CameraJitterMixin",
+    "FeatureRenderDispatcherAccessor",
+    "LevelRendererAccessor",
+    "GlCommandEncoderMixin",
+    "GlDeviceShaderInjectMixin",
+    "GlCommandEncoderNormalScopeMixin",
+    "GlRenderPassNormalScopeMixin",
+    "SkyRendererSunMixin",
+    "GlRenderPassSamplerShimMixin",
+    "CloudRendererSuppressMixin",
+    "UnderwaterOverlaySuppressMixin",
+    "WaterFogClarityMixin",
+    "ClientLevelFlashMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "overwrites": {
+    "requireAnnotations": true
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "required": false,
+  "package": "studio.elysium.api.mixin.sodium",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "SodiumShaderLoaderMixin",
+    "SodiumShaderChunkRendererMixin",
+    "DefaultChunkRendererMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

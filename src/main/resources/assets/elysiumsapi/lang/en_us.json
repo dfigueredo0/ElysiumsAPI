@@ -1,0 +1,13 @@
+{
+  "itemGroup.elysiumsapi": "Example Mod Tab",
+  "block.elysiumsapi.example_block": "Example Block",
+  "item.elysiumsapi.example_item": "Example Item",
+
+  "elysiumsapi.configuration.title": "Elysium's API Configs",
+  "elysiumsapi.configuration.section.elysiumsapi.common.toml": "Elysium's API Configs",
+  "elysiumsapi.configuration.section.elysiumsapi.common.toml.title": "Elysium's API Configs",
+  "elysiumsapi.configuration.items": "Item List",
+  "elysiumsapi.configuration.logDirtBlock": "Log Dirt Block",
+  "elysiumsapi.configuration.magicNumberIntroduction": "Magic Number Text",
+  "elysiumsapi.configuration.magicNumber": "Magic Number"
+}
