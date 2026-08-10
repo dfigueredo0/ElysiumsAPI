@@ -122,11 +122,6 @@ public final class DUPostPipelines {
             .withSampler("InSampler")
             .build();
 
-    /** Bloom bright-extract: keeps pixels above a luma threshold. */
-    public static final RenderPipeline BRIGHT = post("du_post_bright", "du_bright")
-            .withSampler("InSampler")
-            .build();
-
     /** Separable Gaussian blur, horizontal pass (HORIZONTAL define set). */
     public static final RenderPipeline BLUR_H = post("du_post_blur_h", "du_blur")
             .withShaderDefine("HORIZONTAL")
@@ -136,19 +131,6 @@ public final class DUPostPipelines {
     /** Separable Gaussian blur, vertical pass. */
     public static final RenderPipeline BLUR_V = post("du_post_blur_v", "du_blur")
             .withSampler("InSampler")
-            .build();
-
-    /** Final composite: (fogged) scene * tint * pulse + bloom * intensity. */
-    public static final RenderPipeline COMPOSITE = post("du_post_composite", "du_post")
-            .withSampler("InSampler")
-            .withSampler("BloomSampler")
-            .withUniform("DUFrame", UniformType.UNIFORM_BUFFER)
-            .build();
-
-    /** Debug-only: linearized grayscale depth for the Target Inspector. */
-    public static final RenderPipeline DEPTHVIZ = post("du_post_depthviz", "du_depthviz")
-            .withSampler("DepthSampler")
-            .withUniform("DUFrame", UniformType.UNIFORM_BUFFER)
             .build();
 
     /** Bloom: soft-knee bright-extract from the HDR overlay (threshold from the DULook UBO). */
@@ -369,11 +351,8 @@ public final class DUPostPipelines {
         event.registerPipeline(CLOUDS);
         event.registerPipeline(CLOUDS_DENOISE);
         event.registerPipeline(CLOUDS_COMPOSITE);
-        event.registerPipeline(BRIGHT);
         event.registerPipeline(BLUR_H);
         event.registerPipeline(BLUR_V);
-        event.registerPipeline(COMPOSITE);
-        event.registerPipeline(DEPTHVIZ);
         event.registerPipeline(BLOOM_PREFILTER);
         event.registerPipeline(TAA_RESOLVE);
         event.registerPipeline(SSAO_TEMPORAL);

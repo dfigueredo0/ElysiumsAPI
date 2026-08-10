@@ -21,7 +21,6 @@ import studio.elysium.api.render.core.DUShadowData;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.IdentityHashMap;
@@ -45,12 +44,10 @@ import java.util.Map;
  * hooks call {@link #onSodiumBegin()}/{@link #onSodiumEnd()} to swap to our own depth-only FBO for
  * the duration (exactly the begin-TAIL/end-HEAD window {@link DUNormalBuffer} already uses for MRT).</p>
  *
- * <p><b>Depth target the {@link DUHdrTarget} way:</b> MC 26.1's {@link TextureFormat} has no depth
- * format we can request, so we let the device make an {@code RGBA8} texture and redefine its level-0
- * storage as {@code GL_DEPTH_COMPONENT24} via raw GL, then hang it off our own GL framebuffer as the
- * depth attachment (colour writes discarded via {@code glDrawBuffer(GL_NONE)}). It's still samplable
- * as a normal {@code sampler2D} (returns depth in {@code .r}) for the viz — the same way the look
- * stack samples the main depth buffer.</p>
+ * <p><b>Depth target:</b> a native {@link TextureFormat#DEPTH32} texture (the {@link DUEntityShadow}
+ * pattern), hung off our own GL framebuffer as the depth attachment (colour writes discarded via
+ * {@code glDrawBuffer(GL_NONE)}). Samplable as a normal {@code sampler2D} (returns depth in
+ * {@code .r}) for the viz — the same way the look stack samples the main depth buffer.</p>
  *
  * <p><b>Reuses Sodium's terrain shader as-is</b> — only depth matters, so the injected normals output
  * (location 1) simply writes nowhere with no colour attachment. No shader changes needed for Stage A.</p>
@@ -130,9 +127,6 @@ public final class DUShadowPass {
 
     // ---- Raw GL enums (mirror DUNormalBuffer's style; keep LWJGL constants out of call sites) -----
     private static final int GL_TEXTURE_2D = 3553;
-    private static final int GL_DEPTH_COMPONENT24 = 0x81A6;
-    private static final int GL_DEPTH_COMPONENT = 0x1902;
-    private static final int GL_UNSIGNED_INT = 0x1405;
     private static final int GL_NEAREST = 9728;
     private static final int GL_CLAMP_TO_EDGE = 33071;
     private static final int GL_TEXTURE_MIN_FILTER = 10241;
@@ -825,7 +819,7 @@ public final class DUShadowPass {
 
         // Draw-time ice shadows: bind the sun map + light matrices for the ICE_BODY sampler.
         // Never while a re-invoke is active (the map is the render target then — feedback loop).
-        boolean sunOn = !active && DUShadowData.enabled && iceCastsDepth && hasMap() && texture != null
+        boolean sunOn = !active && isEnabled() && iceCastsDepth && hasMap() && texture != null
                 && !studio.elysium.api.render.compat.DUIrisCompat.shaderPackActive();
         uniform1f(prog, "du_SunShadowOn", sunOn ? 1.0F : 0.0F);
         if (sunOn) {
@@ -1357,13 +1351,11 @@ public final class DUShadowPass {
         }
         closeTarget();
         var device = RenderSystem.getDevice();
-        // Create through the normal RGBA8 path, then redefine storage as a real depth texture (the
-        // DUHdrTarget/DUNormalBuffer trick — MC 26.1 has no depth TextureFormat to request).
-        texture = device.createTexture(() -> "DU shadow depth", USAGE_ALL, TextureFormat.RGBA8, res, res, 1, 1);
+        // Native depth texture (DEPTH32, the DUEntityShadow pattern). Params still set raw: the
+        // sun-ice depth sample binds this texture on a raw unit at draw time, bypassing sampler objects.
+        texture = device.createTexture(() -> "DU shadow depth", USAGE_ALL, TextureFormat.DEPTH32, res, res, 1, 1);
         texId = ((GlTexture) texture).glId();
         GlStateManager._bindTexture(texId);
-        GlStateManager._texImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, res, res, 0,
-                GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, (ByteBuffer) null);
         GlStateManager._texParameter(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         GlStateManager._texParameter(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         GlStateManager._texParameter(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -1411,7 +1403,8 @@ public final class DUShadowPass {
         listBuiltThisFrame = false;
     }
 
-    private static void failOnce(String detail, Throwable t) {
+    /** Trips the opaque fail-soft latch; public because the Stage-B apply pass lives in DUPostChain. */
+    public static void failOnce(String detail, Throwable t) {
         failed = true;
         if (!warned) {
             warned = true;

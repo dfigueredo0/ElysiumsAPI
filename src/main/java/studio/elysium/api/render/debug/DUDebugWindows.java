@@ -228,7 +228,6 @@ public final class DUDebugWindows {
     private static final float[] waterFoamWidth = { DUWaterData.foamWidth };
     private static final float[] waterFoam = { DUWaterData.foamColor.x, DUWaterData.foamColor.y, DUWaterData.foamColor.z };
     private static final float[] waterF0 = { DUWaterData.fresnelF0 };
-    private static final float[] waterGlint = { DUWaterData.glint };
     private static final float[] waterNormalScale = { DUWaterData.normalScale };
     private static final float[] waterNormalStrength = { DUWaterData.normalStrength };
     private static final float[] waterRegionalVar = { DUWaterData.regionalVariation };
@@ -303,7 +302,6 @@ public final class DUDebugWindows {
     private static final ImBoolean shadowOwnVisibleSet = new ImBoolean(DUShadowPass.ownVisibleSet);
     private static final float[] shadowLeafUnits = { DUShadowPass.leafBiasUnits };
     private static final float[] shadowLeafFactor = { DUShadowPass.leafBiasFactor };
-    private static final ImBoolean shadowApply = new ImBoolean(DUShadowData.enabled);
     private static final float[] shadowStrength = { DUShadowData.strength };
     private static final float[] iceShadowStr = { DUShadowData.iceShadowStrength };
     private static final float[] shadowDepthBias = { DUShadowData.depthBias };
@@ -986,9 +984,6 @@ public final class DUDebugWindows {
                 if (ImGui.sliderFloat("Fresnel F0", waterF0, 0.0f, 0.2f)) {
                     DUWaterData.fresnelF0 = waterF0[0];
                 }
-                if (ImGui.sliderFloat("Sun glint exponent", waterGlint, 8.0f, 600.0f)) {
-                    DUWaterData.glint = waterGlint[0];
-                }
                 if (ImGui.sliderFloat("Ripple frequency", waterNormalScale, 0.05f, 2.0f)) {
                     DUWaterData.normalScale = waterNormalScale[0];
                 }
@@ -1196,7 +1191,7 @@ public final class DUDebugWindows {
             if (ImGui.collapsingHeader("Shadows (Stages A+B)")) {
                 ImGui.text("Producer (Stage A): re-renders Sodium terrain (opaque + foliage) from the sun's");
                 ImGui.text("POV into a depth map. Inspect the raw map in the Target Inspector.");
-                if (ImGui.checkbox("Enable shadow pass (producer)", shadowEnabled)) {
+                if (ImGui.checkbox("Enable shadows (builds the map AND applies it)", shadowEnabled)) {
                     DUShadowPass.enabled = shadowEnabled.get();
                 }
                 if (ImGui.sliderInt("Shadow map resolution", shadowResolution, 512, 8192)) {
@@ -1242,9 +1237,6 @@ public final class DUDebugWindows {
                 ImGui.separator();
                 ImGui.text("Receiver (Stage B): hard shadows multiplied onto sun-facing terrain. Tune bias to");
                 ImGui.text("kill acne (sparkle) without peter-panning (shadows detaching from contact).");
-                if (ImGui.checkbox("Apply hard shadows (receiver)", shadowApply)) {
-                    DUShadowData.enabled = shadowApply.get();
-                }
                 if (ImGui.sliderFloat("Shadow strength", shadowStrength, 0.0f, 1.0f)) {
                     DUShadowData.strength = shadowStrength[0];
                 }
@@ -1329,9 +1321,6 @@ public final class DUDebugWindows {
                 }
                 if (!DUShadowPass.isEnabled() && shadowEnabled.get()) {
                     ImGui.text("(shadow pass disabled itself — see the log; needs Sodium + the render hook)");
-                }
-                if (DUShadowData.enabled && !DUShadowPass.isEnabled()) {
-                    ImGui.text("(receiver needs the producer enabled to have a map to sample)");
                 }
             }
 

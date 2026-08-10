@@ -3,6 +3,9 @@
   "block.elysiumsapi.example_block": "Example Block",
   "item.elysiumsapi.example_item": "Example Item",
 
+  "key.elysiumsapi.toggle_debug_overlay": "Toggle Elysium Debug Overlay",
+  "key.elysiumsapi.debug_cursor": "Debug Overlay: Cursor / Camera",
+
   "elysiumsapi.configuration.title": "Elysium's API Configs",
   "elysiumsapi.configuration.section.elysiumsapi.common.toml": "Elysium's API Configs",
   "elysiumsapi.configuration.section.elysiumsapi.common.toml.title": "Elysium's API Configs",

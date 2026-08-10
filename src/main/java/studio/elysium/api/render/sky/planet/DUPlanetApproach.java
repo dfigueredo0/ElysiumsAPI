@@ -4,6 +4,10 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
 import studio.elysium.api.ElysiumAPI;
 import studio.elysium.api.planet.PlanetDef;
 import studio.elysium.api.planet.PlanetRegistry;
@@ -22,6 +26,7 @@ import java.util.Set;
  * and call {@code serverPlayer.teleport(new TeleportTransition(...))}. None of that exists here;
  * this only logs + shows a chat line so the proximity hook and approach band can be felt in-game.</p>
  */
+@EventBusSubscriber(modid = ElysiumAPI.MODID, value = Dist.CLIENT)
 public final class DUPlanetApproach {
     private DUPlanetApproach() {}
 
@@ -40,7 +45,12 @@ public final class DUPlanetApproach {
         return lastStatus;
     }
 
-    /** Called once per client tick by the host mod. */
+    @SubscribeEvent
+    static void onClientTick(ClientTickEvent.Post event) {
+        tick();
+    }
+
+    /** Runs once per client tick (see {@link #onClientTick}); public so a host mod can drive it too. */
     public static void tick() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null) {

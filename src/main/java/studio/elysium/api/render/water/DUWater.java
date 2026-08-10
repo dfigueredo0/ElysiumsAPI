@@ -482,7 +482,6 @@ public final class DUWater {
         u1f(prog, "du_FoamWidth", DUWaterData.foamWidth);
         u3f(prog, "du_FoamColor", DUWaterData.foamColor.x, DUWaterData.foamColor.y, DUWaterData.foamColor.z);
         u1f(prog, "du_FresnelF0", DUWaterData.fresnelF0);
-        u1f(prog, "du_Glint", DUWaterData.glint);
         u1f(prog, "du_WaterProbe", DUWaterData.debugProbe ? 1.0F : 0.0F);
         u1f(prog, "du_FresnelPow", DUWaterData.fresnelPow);
         u1f(prog, "du_Roughness", DUWaterData.roughness);

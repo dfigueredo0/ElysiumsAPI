@@ -209,7 +209,6 @@ public final class DUPostChain {
     // (cheaper + safer than clearing it, which would need a render-attachment usage the buffer doesn't have).
     private static boolean ssrHistoryValid = false;
     private static boolean warnedSsr = false;
-    private static boolean warnedShadow = false;
     private static boolean warnedFog = false;
     private static boolean warnedWet = false;
 
@@ -707,15 +706,19 @@ public final class DUPostChain {
             // Shadow-map debug viz (Stage A): unpack the sun's-eye depth map to grayscale for the
             // inspector. The map is built during the terrain pass (DUShadowPass); this only displays it.
             // Independent of the look-stack passes; produces nothing when shadows are off.
-            if (DUShadowPass.isEnabled() && DUShadowPass.depthView() != null) {
-                shadowViz.ensure(1024, 1024);   // 1024 so small casters aren't lost to viz downsample aliasing
-                runPass(enc, "DU shadow viz", shadowViz.view, DUPostPipelines.SHADOW_VIZ,
-                        pass -> pass.bindTexture("DepthSampler", DUShadowPass.depthView(), depthClamp));
-                // Stage D: same unpack for the translucent (colored) shadow depth, when built.
-                if (DUShadowPass.hasColoredMap() && DUShadowPass.coloredDepthView() != null) {
-                    coloredShadowViz.ensure(1024, 1024);
-                    runPass(enc, "DU colored shadow viz", coloredShadowViz.view, DUPostPipelines.SHADOW_VIZ,
-                            pass -> pass.bindTexture("DepthSampler", DUShadowPass.coloredDepthView(), depthClamp));
+            if (sectionOk("shadow viz") && DUShadowPass.isEnabled() && DUShadowPass.depthView() != null) {
+                try {
+                    shadowViz.ensure(1024, 1024);   // 1024 so small casters aren't lost to viz downsample aliasing
+                    runPass(enc, "DU shadow viz", shadowViz.view, DUPostPipelines.SHADOW_VIZ,
+                            pass -> pass.bindTexture("DepthSampler", DUShadowPass.depthView(), depthClamp));
+                    // Stage D: same unpack for the translucent (colored) shadow depth, when built.
+                    if (DUShadowPass.hasColoredMap() && DUShadowPass.coloredDepthView() != null) {
+                        coloredShadowViz.ensure(1024, 1024);
+                        runPass(enc, "DU colored shadow viz", coloredShadowViz.view, DUPostPipelines.SHADOW_VIZ,
+                                pass -> pass.bindTexture("DepthSampler", DUShadowPass.coloredDepthView(), depthClamp));
+                    }
+                } catch (Exception e) {
+                    sectionFail("shadow viz", e);
                 }
             }
 
@@ -723,25 +726,29 @@ public final class DUPostChain {
             //     then min-downsample up the chain, so SSAO can read a footprint-matched mip at distance (contact
             //     shadows persist instead of fading). Built before SSAO; off by default. A debug viz of a
             //     chosen level is rendered for the inspector (the pyramid is packed RGBA8, unreadable raw).
-            if (DUSsaoData.hiZEnabled) {
-                DUHiZBuffer.ensure(w, h);
-                if (DUHiZBuffer.view() != null) {
-                    runPass(enc, "DU hiz init", DUHiZBuffer.level(0), DUPostPipelines.HIZ_INIT, pass -> {
-                        pass.setUniform("DUView", DUViewData.slice());
-                        pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
-                    });
-                    for (int k = 1; k < DUHiZBuffer.mipCount(); k++) {
-                        final int dst = k;
-                        runPass(enc, "DU hiz down", DUHiZBuffer.level(dst), DUPostPipelines.HIZ_DOWN,
-                                pass -> pass.bindTexture("InSampler", DUHiZBuffer.level(dst - 1), depthClamp));
+            if (sectionOk("hi-z") && DUSsaoData.hiZEnabled) {
+                try {
+                    DUHiZBuffer.ensure(w, h);
+                    if (DUHiZBuffer.view() != null) {
+                        runPass(enc, "DU hiz init", DUHiZBuffer.level(0), DUPostPipelines.HIZ_INIT, pass -> {
+                            pass.setUniform("DUView", DUViewData.slice());
+                            pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
+                        });
+                        for (int k = 1; k < DUHiZBuffer.mipCount(); k++) {
+                            final int dst = k;
+                            runPass(enc, "DU hiz down", DUHiZBuffer.level(dst), DUPostPipelines.HIZ_DOWN,
+                                    pass -> pass.bindTexture("InSampler", DUHiZBuffer.level(dst - 1), depthClamp));
+                        }
+                        // Debug viz of the selected level (upscaled to full-res grayscale for the inspector).
+                        hiZViz.ensure(w, h);
+                        GpuTextureView vizLevel = DUHiZBuffer.level(DUHiZBuffer.vizLevel());
+                        if (vizLevel != null) {
+                            runPass(enc, "DU hiz viz", hiZViz.view, DUPostPipelines.HIZ_VIZ,
+                                    pass -> pass.bindTexture("InSampler", vizLevel, depthClamp));
+                        }
                     }
-                    // Debug viz of the selected level (upscaled to full-res grayscale for the inspector).
-                    hiZViz.ensure(w, h);
-                    GpuTextureView vizLevel = DUHiZBuffer.level(DUHiZBuffer.vizLevel());
-                    if (vizLevel != null) {
-                        runPass(enc, "DU hiz viz", hiZViz.view, DUPostPipelines.HIZ_VIZ,
-                                pass -> pass.bindTexture("InSampler", vizLevel, depthClamp));
-                    }
+                } catch (Exception e) {
+                    sectionFail("hi-z", e);
                 }
             }
 
@@ -749,59 +756,63 @@ public final class DUPostChain {
             //    then MULTIPLIED into the scene. Placed BEFORE the additive passes (bloom/tonemap/godray/
             //    rim) so the light those add isn't darkened by the occlusion. Needs the geometry normals,
             //    so it self-gates on their buffer (degrades cleanly to no AO when Sodium/inject is absent).
-            if (DUSsaoData.ssaoEnabled && DUNormalBuffer.view() != null) {
-                // Raw occlusion -> ssao (also the "raw" Target Inspector view).
-                // HiZSampler is declared by the pipeline so it must always be bound: use the pyramid when
-                // Hi-Z is on and built, else a harmless fallback (the depth view) the shader won't read
-                // (uParams3.x = 0). Mipmap sampler so the shader's textureLod can reach coarse levels.
-                GpuSampler hizSampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST, true);
-                GpuTextureView hizView = (DUSsaoData.hiZEnabled && DUHiZBuffer.view() != null)
-                        ? DUHiZBuffer.view() : mainDepthView;
-                runPass(enc, "DU ssao", ssao.view, DUPostPipelines.SSAO, pass -> {
-                    pass.setUniform("DUView", DUViewData.slice());
-                    pass.setUniform("DUSsao", DUSsaoData.slice());
-                    pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
-                    pass.bindTexture("NormalSampler", DUNormalBuffer.view(), depthClamp);
-                    pass.bindTexture("HiZSampler", hizView, hizSampler);
-                });
-                // Temporal filter (P2-2 Stage C): reprojected EMA of the raw AO before the blur.
-                // Writes to ssaoTemp; the accumulated result is stashed as next frame's history.
-                // The blur reads the filtered AO when the filter ran, the raw AO otherwise.
-                var blurInput = ssao.view;
-                if (DUSsaoData.temporalEnabled) {
-                    runPass(enc, "DU ssao temporal", ssaoTemp.view, DUPostPipelines.SSAO_TEMPORAL, pass -> {
+            if (sectionOk("ssao") && DUSsaoData.ssaoEnabled && DUNormalBuffer.view() != null) {
+                try {
+                    // Raw occlusion -> ssao (also the "raw" Target Inspector view).
+                    // HiZSampler is declared by the pipeline so it must always be bound: use the pyramid when
+                    // Hi-Z is on and built, else a harmless fallback (the depth view) the shader won't read
+                    // (uParams3.x = 0). Mipmap sampler so the shader's textureLod can reach coarse levels.
+                    GpuSampler hizSampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST, true);
+                    GpuTextureView hizView = (sectionOk("hi-z") && DUSsaoData.hiZEnabled && DUHiZBuffer.view() != null)
+                            ? DUHiZBuffer.view() : mainDepthView;
+                    runPass(enc, "DU ssao", ssao.view, DUPostPipelines.SSAO, pass -> {
                         pass.setUniform("DUView", DUViewData.slice());
-                        pass.setUniform("DUTaa", DUTaaData.slice());
                         pass.setUniform("DUSsao", DUSsaoData.slice());
-                        pass.bindTexture("InSampler", ssao.view, clamp);
-                        pass.bindTexture("HistorySampler",
-                                ssaoHistoryValid ? ssaoHistory.view : ssao.view, clamp);
+                        pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
+                        pass.bindTexture("NormalSampler", DUNormalBuffer.view(), depthClamp);
+                        pass.bindTexture("HiZSampler", hizView, hizSampler);
+                    });
+                    // Temporal filter (P2-2 Stage C): reprojected EMA of the raw AO before the blur.
+                    // Writes to ssaoTemp; the accumulated result is stashed as next frame's history.
+                    // The blur reads the filtered AO when the filter ran, the raw AO otherwise.
+                    var blurInput = ssao.view;
+                    if (DUSsaoData.temporalEnabled) {
+                        runPass(enc, "DU ssao temporal", ssaoTemp.view, DUPostPipelines.SSAO_TEMPORAL, pass -> {
+                            pass.setUniform("DUView", DUViewData.slice());
+                            pass.setUniform("DUTaa", DUTaaData.slice());
+                            pass.setUniform("DUSsao", DUSsaoData.slice());
+                            pass.bindTexture("InSampler", ssao.view, clamp);
+                            pass.bindTexture("HistorySampler",
+                                    ssaoHistoryValid ? ssaoHistory.view : ssao.view, clamp);
+                            pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
+                        });
+                        enc.copyTextureToTexture(ssaoTemp.texture, ssaoHistory.texture, 0, 0, 0, 0, 0, w, h);
+                        ssaoHistoryValid = true;
+                        blurInput = ssaoTemp.view;
+                    } else {
+                        ssaoHistoryValid = false;   // stale history must not blend on re-enable
+                    }
+                    // depth-aware blur (temporal-filtered) ssao -> ssaoBlur (edge-preserving).
+                    var blurInputFinal = blurInput;
+                    runPass(enc, "DU ssao blur", ssaoBlur.view, DUPostPipelines.SSAO_BLUR, pass -> {
+                        pass.setUniform("DUView", DUViewData.slice());
+                        pass.bindTexture("InSampler", blurInputFinal, clamp);
                         pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
                     });
-                    enc.copyTextureToTexture(ssaoTemp.texture, ssaoHistory.texture, 0, 0, 0, 0, 0, w, h);
-                    ssaoHistoryValid = true;
-                    blurInput = ssaoTemp.view;
-                } else {
-                    ssaoHistoryValid = false;   // stale history must not blend on re-enable
+                    // multiply the blurred AO into the main color (uncovered pixels carry AO=1 -> no-op).
+                    // Translucent-cover gate: ice/water pixels hold the SEABED's AO (translucents are
+                    // excluded from the normals MRT) — the shader forces AO=1 where the post-translucent
+                    // depth is nearer than the opaque snapshot. No snapshot this frame -> bind main depth
+                    // for both (diff 0, gate inert).
+                    var opaqueDepth = DUWater.opaqueDepthView() != null ? DUWater.opaqueDepthView() : mainDepthView;
+                    runPass(enc, "DU ssao composite", mainColorView, DUPostPipelines.SSAO_COMPOSITE, pass -> {
+                        pass.bindTexture("InSampler", ssaoBlur.view, clamp);
+                        pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
+                        pass.bindTexture("OpaqueDepthSampler", opaqueDepth, depthClamp);
+                    });
+                } catch (Exception e) {
+                    sectionFail("ssao", e);
                 }
-                // depth-aware blur (temporal-filtered) ssao -> ssaoBlur (edge-preserving).
-                var blurInputFinal = blurInput;
-                runPass(enc, "DU ssao blur", ssaoBlur.view, DUPostPipelines.SSAO_BLUR, pass -> {
-                    pass.setUniform("DUView", DUViewData.slice());
-                    pass.bindTexture("InSampler", blurInputFinal, clamp);
-                    pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
-                });
-                // multiply the blurred AO into the main color (uncovered pixels carry AO=1 -> no-op).
-                // Translucent-cover gate: ice/water pixels hold the SEABED's AO (translucents are
-                // excluded from the normals MRT) — the shader forces AO=1 where the post-translucent
-                // depth is nearer than the opaque snapshot. No snapshot this frame -> bind main depth
-                // for both (diff 0, gate inert).
-                var opaqueDepth = DUWater.opaqueDepthView() != null ? DUWater.opaqueDepthView() : mainDepthView;
-                runPass(enc, "DU ssao composite", mainColorView, DUPostPipelines.SSAO_COMPOSITE, pass -> {
-                    pass.bindTexture("InSampler", ssaoBlur.view, clamp);
-                    pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
-                    pass.bindTexture("OpaqueDepthSampler", opaqueDepth, depthClamp);
-                });
             }
 
             //    Stage-B hard shadows: sample the sun's-eye map (built during the terrain pass) per
@@ -809,7 +820,7 @@ public final class DUPostChain {
             //    additive passes) so added light isn't darkened. Uses the EXACT light matrix the map was
             //    drawn with (from DUShadowPass) so producer/receiver can't drift. Fail-soft in its own
             //    scope — a shadow failure disables shadows only, never the rest of the look stack.
-            if (DUShadowData.enabled && DUShadowPass.hasMap() && DUNormalBuffer.view() != null) {
+            if (DUShadowPass.isEnabled() && DUShadowPass.hasMap() && DUNormalBuffer.view() != null) {
                 try {
                     float shadowTexelWorld = 2.0F * DUShadowPass.coverageBlocks
                             / Math.max(1, DUShadowPass.resolution);
@@ -850,12 +861,9 @@ public final class DUPostChain {
                                 RenderSystem.getSamplerCache().getRepeat(FilterMode.LINEAR));
                     });
                 } catch (Exception e) {
-                    DUShadowData.enabled = false;
-                    if (!warnedShadow) {
-                        warnedShadow = true;
-                        ElysiumAPI.LOGGER.warn("[Dragon Universe] Shadow apply pass failed; disabling "
-                                + "shadows only (the rest of the look stack is unaffected).", e);
-                    }
+                    // Trips DUShadowPass's own latch: with one flag, a dead receiver also stops the
+                    // (now pointless) map build. Logs once; the rest of the look stack is unaffected.
+                    DUShadowPass.failOnce("apply pass", e);
                 }
             }
 
@@ -866,8 +874,8 @@ public final class DUPostChain {
             if (DUWetData.enabled && DUWetData.effectiveWetness() > 0.001F && DUNormalBuffer.view() != null) {
                 try {
                     // If the apply block above ran, DUShadowData was uploaded this frame; if it threw,
-                    // enabled is false by now — so this flag never reads a stale buffer.
-                    boolean wetOcclusion = DUShadowData.enabled && DUShadowPass.hasMap()
+                    // the latch tripped so isEnabled() is false by now — never reads a stale buffer.
+                    boolean wetOcclusion = DUShadowPass.isEnabled() && DUShadowPass.hasMap()
                             && DUShadowPass.depthView() != null;
                     DUWetData.upload(camPos.x, camPos.y, camPos.z, wetOcclusion);
                     GpuTextureView wetShadow = wetOcclusion ? DUShadowPass.depthView() : mainDepthView;
@@ -968,49 +976,61 @@ public final class DUPostChain {
             // (sun, SSR glints) join the prefilter pre-tonemap. The emissive sampler is the MRT
             // bright-buffer (per-material terrain emitters); when absent, bind the main color as a
             // placeholder — runtimeEmissiveStrength is zeroed then, so it's never read into the sum.
-            var emissiveView = DUEmissiveBuffer.wasWrittenThisFrame() ? DUEmissiveBuffer.view() : mainColorView;
-            runPass(enc, "DU bloom prefilter", bloomA.view(), DUPostPipelines.BLOOM_PREFILTER, pass -> {
-                pass.setUniform("DULook", DULookData.slice());
-                pass.bindTexture("InSampler", hdr.view(), clamp);
-                pass.bindTexture("SceneSampler", mainColorView, clamp);
-                pass.bindTexture("EmissiveSampler", emissiveView, clamp);
-                pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
-            });
+            if (sectionOk("bloom/tonemap")) {
+                try {
+                    var emissiveView = DUEmissiveBuffer.wasWrittenThisFrame() ? DUEmissiveBuffer.view() : mainColorView;
+                    runPass(enc, "DU bloom prefilter", bloomA.view(), DUPostPipelines.BLOOM_PREFILTER, pass -> {
+                        pass.setUniform("DULook", DULookData.slice());
+                        pass.bindTexture("InSampler", hdr.view(), clamp);
+                        pass.bindTexture("SceneSampler", mainColorView, clamp);
+                        pass.bindTexture("EmissiveSampler", emissiveView, clamp);
+                        pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
+                    });
 
-            // separable Gaussian blur, ping-ponging A<->B. More iterations = wider bloom (radius).
-            int iterations = Math.max(1, DULookData.bloomRadius);
-            for (int i = 0; i < iterations; i++) {
-                runPass(enc, "DU bloom blurH", bloomB.view(), DUPostPipelines.BLUR_H,
-                        pass -> pass.bindTexture("InSampler", bloomA.view(), clamp));
-                runPass(enc, "DU bloom blurV", bloomA.view(), DUPostPipelines.BLUR_V,
-                        pass -> pass.bindTexture("InSampler", bloomB.view(), clamp));
+                    // separable Gaussian blur, ping-ponging A<->B. More iterations = wider bloom (radius).
+                    int iterations = Math.max(1, DULookData.bloomRadius);
+                    for (int i = 0; i < iterations; i++) {
+                        runPass(enc, "DU bloom blurH", bloomB.view(), DUPostPipelines.BLUR_H,
+                                pass -> pass.bindTexture("InSampler", bloomA.view(), clamp));
+                        runPass(enc, "DU bloom blurV", bloomA.view(), DUPostPipelines.BLUR_V,
+                                pass -> pass.bindTexture("InSampler", bloomB.view(), clamp));
+                    }
+
+                    //    tonemap (overlay + bloom) and add onto the main target (additive blend on the
+                    //    pipeline). Where overlay and bloom are empty, tonemap(0)==0 -> base scene untouched.
+                    runPass(enc, "DU tonemap", mainColorView, DUPostPipelines.TONEMAP, pass -> {
+                        pass.setUniform("DULook", DULookData.slice());
+                        pass.bindTexture("InSampler", hdr.view(), clamp);
+                        pass.bindTexture("BloomSampler", bloomA.view(), clamp);
+                    });
+                } catch (Exception e) {
+                    // One unit on purpose: bloom feeds the tonemap's BloomSampler, so half of it
+                    // running would composite a stale or unwritten buffer.
+                    sectionFail("bloom/tonemap", e);
+                }
             }
-
-            //    tonemap (overlay + bloom) and add onto the main target (additive blend on the
-            //    pipeline). Where overlay and bloom are empty, tonemap(0)==0 -> base scene untouched.
-            runPass(enc, "DU tonemap", mainColorView, DUPostPipelines.TONEMAP, pass -> {
-                pass.setUniform("DULook", DULookData.slice());
-                pass.bindTexture("InSampler", hdr.view(), clamp);
-                pass.bindTexture("BloomSampler", bloomA.view(), clamp);
-            });
 
             //    god rays: sky-occlusion mask -> radial blur toward the sun -> additive composite onto
             //    the scene. Skipped entirely when off or fully gated out (sun off-screen, behind the
             //    camera, or below the horizon — the night-inversion fix); zero gate = black output anyway.
-            if (DUGodrayData.godrayEnabled && sunGate > 0.0F) {
-                runPass(enc, "DU godray mask", godrayMask.view, DUPostPipelines.GODRAY_MASK, pass -> {
-                    pass.setUniform("DUView", DUViewData.slice());
-                    pass.setUniform("DUFog", DUFogData.slice());   // fog inscatter softens the mask
-                    pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
-                });
-                runPass(enc, "DU godray blur", godrayBlur.view, DUPostPipelines.GODRAY_BLUR, pass -> {
-                    pass.setUniform("DUGodray", DUGodrayData.slice());
-                    pass.bindTexture("InSampler", godrayMask.view, clamp);
-                });
-                runPass(enc, "DU godray composite", mainColorView, DUPostPipelines.GODRAY_COMPOSITE, pass -> {
-                    pass.setUniform("DUGodray", DUGodrayData.slice());
-                    pass.bindTexture("InSampler", godrayBlur.view, clamp);
-                });
+            if (sectionOk("god rays") && DUGodrayData.godrayEnabled && sunGate > 0.0F) {
+                try {
+                    runPass(enc, "DU godray mask", godrayMask.view, DUPostPipelines.GODRAY_MASK, pass -> {
+                        pass.setUniform("DUView", DUViewData.slice());
+                        pass.setUniform("DUFog", DUFogData.slice());   // fog inscatter softens the mask
+                        pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
+                    });
+                    runPass(enc, "DU godray blur", godrayBlur.view, DUPostPipelines.GODRAY_BLUR, pass -> {
+                        pass.setUniform("DUGodray", DUGodrayData.slice());
+                        pass.bindTexture("InSampler", godrayMask.view, clamp);
+                    });
+                    runPass(enc, "DU godray composite", mainColorView, DUPostPipelines.GODRAY_COMPOSITE, pass -> {
+                        pass.setUniform("DUGodray", DUGodrayData.slice());
+                        pass.bindTexture("InSampler", godrayBlur.view, clamp);
+                    });
+                } catch (Exception e) {
+                    sectionFail("god rays", e);
+                }
             }
 
             //    optional rim light (Fresnel edge glow from the geometry normals) + silver-lining (cloud
@@ -1019,35 +1039,43 @@ public final class DUPostChain {
             //    off rather than sampling a null view.
             boolean rimOn = DUGodrayData.rimEnabled && DUGodrayData.rimStrength > 0.0F;
             boolean silverOn = DUGodrayData.silverEnabled && DUGodrayData.silverStrength > 0.0F;
-            if ((rimOn || silverOn) && elevGate > 0.0F && DUNormalBuffer.view() != null) {
-                runPass(enc, "DU rim", mainColorView, DUPostPipelines.RIM, pass -> {
-                    pass.setUniform("DUView", DUViewData.slice());
-                    pass.setUniform("DUGodray", DUGodrayData.slice());
-                    pass.bindTexture("NormalSampler", DUNormalBuffer.view(), depthClamp);
-                    pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
-                });
+            if (sectionOk("rim") && (rimOn || silverOn) && elevGate > 0.0F && DUNormalBuffer.view() != null) {
+                try {
+                    runPass(enc, "DU rim", mainColorView, DUPostPipelines.RIM, pass -> {
+                        pass.setUniform("DUView", DUViewData.slice());
+                        pass.setUniform("DUGodray", DUGodrayData.slice());
+                        pass.bindTexture("NormalSampler", DUNormalBuffer.view(), depthClamp);
+                        pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
+                    });
+                } catch (Exception e) {
+                    sectionFail("rim", e);
+                }
             }
 
             //    color grade: final creative grade over the whole composited frame. Copy main ->
             //    gradeSrc (a pass can't read & write the same color attachment), then grade back into main.
             //    Runs LAST so it grades the fully-composited look (incl. all additive passes).
-            if (gradeOn) {
-                // Image LUT: bound always (the pipeline declares the sampler); the in-shader branch
-                // gates on uCine3.y. LINEAR + clamp — the strip layout's half-texel offsets keep the
-                // bilinear filter inside each blue slice.
-                var lutTex = mc.getTextureManager().getTexture(
-                        GRADE_LUTS[Math.floorMod(DUGradeData.lutIndex, GRADE_LUTS.length)]);
-                GpuTextureView lutView = lutTex.getTextureView();
-                enc.copyTextureToTexture(mainColor, gradeSrc.texture, 0, 0, 0, 0, 0, w, h);
-                runPass(enc, "DU color grade", mainColorView, DUPostPipelines.COLOR_GRADE, pass -> {
-                    pass.setUniform("DUGrade", DUGradeData.slice());
-                    pass.setUniform("DUView", DUViewData.slice());     // view ray for the sky-tint
-                    pass.setUniform("DUGodray", DUGodrayData.slice()); // world sun dir for the sky-tint
-                    pass.setUniform("DUFog", DUFogData.slice());       // near/far for the DoF linearize
-                    pass.bindTexture("InSampler", gradeSrc.view, clamp);
-                    pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
-                    pass.bindTexture("LutSampler", lutView, clamp);
-                });
+            if (sectionOk("color grade") && gradeOn) {
+                try {
+                    // Image LUT: bound always (the pipeline declares the sampler); the in-shader branch
+                    // gates on uCine3.y. LINEAR + clamp — the strip layout's half-texel offsets keep the
+                    // bilinear filter inside each blue slice.
+                    var lutTex = mc.getTextureManager().getTexture(
+                            GRADE_LUTS[Math.floorMod(DUGradeData.lutIndex, GRADE_LUTS.length)]);
+                    GpuTextureView lutView = lutTex.getTextureView();
+                    enc.copyTextureToTexture(mainColor, gradeSrc.texture, 0, 0, 0, 0, 0, w, h);
+                    runPass(enc, "DU color grade", mainColorView, DUPostPipelines.COLOR_GRADE, pass -> {
+                        pass.setUniform("DUGrade", DUGradeData.slice());
+                        pass.setUniform("DUView", DUViewData.slice());     // view ray for the sky-tint
+                        pass.setUniform("DUGodray", DUGodrayData.slice()); // world sun dir for the sky-tint
+                        pass.setUniform("DUFog", DUFogData.slice());       // near/far for the DoF linearize
+                        pass.bindTexture("InSampler", gradeSrc.view, clamp);
+                        pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
+                        pass.bindTexture("LutSampler", lutView, clamp);
+                    });
+                } catch (Exception e) {
+                    sectionFail("color grade", e);
+                }
             }
 
             // Temporal resolve (P2-2 Stage A), LAST before the snapshot so it sees the fully
@@ -1142,7 +1170,7 @@ public final class DUPostChain {
     private static void renderUnderwaterFog(RenderLevelStageEvent.AfterLevel event) {
         // Shafts only when the sun map is LIVE this frame (enabled + map + apply-path uploaded the
         // UBO): a stale light matrix would march garbage — worst case a GPU fault, not just artifacts.
-        boolean shafts = DUWaterData.shaftStrength > 0.0F && DUShadowData.enabled
+        boolean shafts = DUWaterData.shaftStrength > 0.0F && DUShadowPass.isEnabled()
                 && DUShadowPass.hasMap() && DUShadowPass.depthView() != null;
         if (!DUWaterData.enabled || !DUWater.isEyeInWater()
                 || (!DUWaterData.underwaterFog && !shafts)) {
@@ -1242,6 +1270,22 @@ public final class DUPostChain {
 
     private static float clamp01(float v) {
         return v < 0.0F ? 0.0F : (Math.min(v, 1.0F));
+    }
+
+    // Phase 0 item 6: each composite effect fails alone. First failure logs once and latches that
+    // effect off for the session; every other effect keeps running. The outer catch around the
+    // composite is infrastructure-only now (encoder/sampler/target setup).
+    private static final java.util.Set<String> failedSections = new java.util.HashSet<>();
+
+    private static boolean sectionOk(String name) {
+        return !failedSections.contains(name);
+    }
+
+    private static void sectionFail(String name, Exception e) {
+        if (failedSections.add(name)) {
+            ElysiumAPI.LOGGER.warn("[Dragon Universe] {} failed; disabling that effect only "
+                    + "(the rest of the look stack is unaffected).", name, e);
+        }
     }
 
     private static void failOnce(String message, Exception e) {

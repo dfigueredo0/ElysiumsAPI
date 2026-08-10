@@ -56,9 +56,6 @@ public final class DUWaterData {
     public static float biomeTint = 0.7F;
     /** GGX roughness for the sun specular (~0.08 matches the old exponent-220 lobe width). */
     public static float roughness = 0.08F;
-    /** Deprecated no-op: the Phong glint exponent, superseded by GGX {@link #roughness}. Kept so
-     *  the debug panel doesn't break; the shader no longer reads it. */
-    public static float glint = 220.0F;
 
     // --- Multi-octave normal perturbation (small-scale surface detail) ---
     /** Base ripple spatial frequency (cycles per block). */

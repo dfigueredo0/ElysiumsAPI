@@ -18,9 +18,9 @@ import studio.elysium.api.ElysiumAPI;
  *
  * <p>One FBO with two attachments at the shadow-map resolution:</p>
  * <ul>
- *   <li><b>{@code DEPTH_COMPONENT24}</b> depth (the {@link DUHdrTarget}/{@link DUShadowPass} storage-reformat
- *       trick — 26.1 has no requestable depth {@link TextureFormat}): the nearest-to-light translucent
- *       surface's depth (LEQUAL, depth-write on, blend off during the draw so the front-most occluder wins).</li>
+ *   <li><b>{@link TextureFormat#DEPTH32}</b> depth (native, the {@link DUEntityShadow} pattern): the
+ *       nearest-to-light translucent surface's depth (LEQUAL, depth-write on, blend off during the draw
+ *       so the front-most occluder wins).</li>
  *   <li><b>{@code RGBA8}</b> color: rgb = the occluder's plain dyed albedo / water material tint, a = opacity.
  *       LDR on purpose — the tint is never premultiplied by light, so it can't clip in 8-bit.</li>
  * </ul>
@@ -35,9 +35,6 @@ public final class DUShadowColorTarget {
 
     // Raw GL enums (mirror DUShadowPass's local-constant style; keep LWJGL constants out of call sites).
     private static final int GL_TEXTURE_2D = 3553;
-    private static final int GL_DEPTH_COMPONENT24 = 0x81A6;
-    private static final int GL_DEPTH_COMPONENT = 0x1902;
-    private static final int GL_UNSIGNED_INT = 0x1405;
     private static final int GL_NEAREST = 9728;
     private static final int GL_CLAMP_TO_EDGE = 33071;
     private static final int GL_TEXTURE_MIN_FILTER = 10241;
@@ -114,12 +111,11 @@ public final class DUShadowColorTarget {
             GlStateManager._texParameter(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             GlStateManager._texParameter(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
-            // Depth: RGBA8 storage redefined as DEPTH_COMPONENT24 via raw GL (same trick as DUShadowPass).
-            depthTex = device.createTexture(() -> "DU shadow tint depth", USAGE_ALL, TextureFormat.RGBA8, res, res, 1, 1);
+            // Depth: native DEPTH32 (DUEntityShadow pattern). Params still set raw: the draw-time
+            // colored sample binds this texture on raw unit 13, bypassing sampler objects.
+            depthTex = device.createTexture(() -> "DU shadow tint depth", USAGE_ALL, TextureFormat.DEPTH32, res, res, 1, 1);
             depthId = ((GlTexture) depthTex).glId();
             GlStateManager._bindTexture(depthId);
-            GlStateManager._texImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, res, res, 0,
-                    GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, null);
             GlStateManager._texParameter(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
             GlStateManager._texParameter(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
             GlStateManager._texParameter(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);

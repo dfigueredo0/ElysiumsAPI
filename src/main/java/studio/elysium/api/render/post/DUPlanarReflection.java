@@ -76,7 +76,6 @@ public final class DUPlanarReflection {
     private static final int GL_COLOR_ATTACHMENT0 = 0x8CE0;
     private static final int GL_DEPTH_ATTACHMENT = 0x8D00;
     private static final int GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
-    private static final int GL_DEPTH_COMPONENT24 = 0x81A6;
     private static final int GL_DEPTH_COMPONENT = 0x1902;
     private static final int GL_TEXTURE_2D = 0x0DE1;
     private static final int GL_SCISSOR_TEST = 0x0C11;

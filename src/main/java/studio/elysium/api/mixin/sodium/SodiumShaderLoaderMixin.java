@@ -11,39 +11,33 @@ import studio.elysium.api.render.post.DUEmissiveBuffer;
 import studio.elysium.api.render.post.DUNormalBuffer;
 import studio.elysium.api.render.water.DUWater;
 
+import static studio.elysium.api.render.compat.DUIrisCompat.shaderPackActiveNow;
+
 /**
  * Injects a world-space normal output into Sodium's terrain shaders so the look stack gets a real
  * geometry-normals G-buffer instead of the depth-reconstructed one. Sodium loads its GLSL from its
- * own jar via the classloader ({@code Class.getResourceAsStream("/assets/sodium/shaders/...")}),
- * <b>bypassing the resource-pack system</b>, so a pack override can't reach it — string surgery on
- * the loaded source is the only path.
+ * own jar via the classloader ({@code Class.getResourceAsStream("/assets/sodium/shaders/...")}).
  *
  * <p>The vertex shader already computes the camera-relative world position but doesn't pass it on;
  * added an {@code out}/{@code in} varying for it and compute {@code normalize(cross(dFdx, dFdy))} in the
- * fragment shader, writing it to {@code layout(location = 1)}. Because the shaders are
- * {@code #version 330 core}, the explicit layout qualifier binds the second output automatically — no
- * program-link patch needed.</p>
+ * fragment shader, writing it to {@code layout(location = 1)}. Shaders are {@code #version 330 core},
+ * the explicit layout qualifier binds the second output automatically.</p>
  *
- * <p><b>Fail-soft:</b> every anchor substring is checked <i>before</i> any replacement. If the source
- * shape doesn't match (a newer Sodium), leave the source untouched and trip
+ * <p>Fail-soft: every anchor substring is checked before any replacement. If the source
+ * shape doesn't match, leave the source untouched and trip
  * {@link DUNormalBuffer#markShaderFailed} so the MRT attach never runs against a program lacking
- * the normal output — a blind inject would be a GLSL compile failure = dead terrain renderer. </p>
+ * the normal output.</p>
  */
 @Mixin(targets = "net.caffeinemc.mods.sodium.client.gl.shader.ShaderLoader", remap = false)
 public class SodiumShaderLoaderMixin {
 
-    /**
-     * Sign on the reconstructed normal. {@code cross(dFdx, dFdy)} orientation depends on screen
-     * handedness and triangle winding, so this is verified in-game against a known +Y top face:
-     * if a flat top reads as -Y, flip to {@code "-1.0"}.
-     */
     @Unique
     private static final String NORMAL_SIGN = "1.0";
 
     /**
      * Global-scope GLSL appended after {@code out vec4 fragColor;}: the water uniforms (bound per-frame by
      * {@code DUWater}) plus clean-room helpers — a value-noise height field for the multi-octave ripple
-     * normal and a depth→view-space reconstruction.
+     * normal and a depth -> view-space reconstruction.
      */
     @Unique
     private static final String WATER_GLOBALS = """
@@ -60,8 +54,6 @@ public class SodiumShaderLoaderMixin {
             uniform vec4 du_WaterStillUV;
             uniform vec4 du_WaterFlowUV;
             uniform float du_WaterEnabled;
-            // Stage D colored shadows: during the sun's-eye TRANSLUCENT re-invoke (du_ShadowPass>0.5) the
-            // fragment emits a flat occluder TINT into the tint map instead of the full water surface shading.
             uniform float du_ShadowPass;
             uniform float du_ShadowIceDepth;
             uniform float du_WaterColoredShadows;
@@ -75,7 +67,6 @@ public class SodiumShaderLoaderMixin {
             uniform float du_FoamWidth;
             uniform vec3 du_FoamColor;
             uniform float du_FresnelF0;
-            uniform float du_Glint;
             uniform float du_NormalScale;
             uniform float du_NormalStrength;
             uniform float du_NormalSpeed;
@@ -110,9 +101,6 @@ public class SodiumShaderLoaderMixin {
             uniform float du_RippleTexel;
             uniform float du_RippleNormalStr;
             uniform vec2 du_RippleSubTexel;
-            // SSR routing (Step 0): water surface G-buffer at location=2 (rg=oct view normal, b=fresnel,
-            // a=surface depth/mask). Bound only for the translucent water pass (DUWaterGbuffer); when SSR
-            // is off the attachment isn't bound, so the write is discarded.
             layout(location = 2) out vec4 du_WaterGbuf;
             uniform float du_SsrEnabled;
             vec2 du_octEncode(vec3 n) {
@@ -171,14 +159,13 @@ public class SodiumShaderLoaderMixin {
             // xz slope pair at three wind-scrolled scales. Replaces the old procedural
             // hash-value-noise heightfield + central differences — the hash's fract(p*127.1)
             // lost float precision at world coords in the thousands and decorrelated per pixel
-            // ("TV static" water at distance), and cost ~48 hash evals/fragment vs 3 taps here.
+            // (tiling), and cost ~48 hash evals/fragment vs 3 taps here.
             vec3 du_waterNormalWorld(vec2 w, float strength, float dist) {
-                // Pack base features span 1/8 tile (256px bake), so 0.125 keeps
+                // Pack base features span 1/8 tile (256px bake), 0.125 keeps
                 // du_NormalScale's feature-size meaning (features ~ 1/du_NormalScale blocks).
                 vec2 uv = w * (du_NormalScale * 0.125);
                 vec2 drift = du_Time * du_NormalSpeed * vec2(1.0, 0.65) * 0.125;
-                // Regional variation: a real sea state is not statistically uniform — it has
-                // calm lanes and gusty patches. One very-low-frequency tap (~250-block
+                // Regional variation: One very-low-frequency tap (~250-block
                 // features, slow weather drift) modulates detail AMPLITUDE (r) and SCALE (g),
                 // so distant patches stop reading as copies of each other even where the
                 // micro-pattern itself repeats. This targets perceived repetitiveness; the
@@ -193,10 +180,9 @@ public class SodiumShaderLoaderMixin {
                 // Distance behavior (reference-calibrated): detail lives in a NEAR BAND — fine
                 // taps fade by ~48 blocks (features go subpixel and only alias/sparkle), and the
                 // WHOLE field tapers toward near-flat far out, where fog + the smooth sky-gradient
-                // reflection own the look. A calm far field is also what hides texture repetition:
+                // reflection own the look. A calm far field hides texture repetition:
                 // tiling is most visible compressed at grazing distance, and out there the
-                // amplitude is gone. The ~22x broad swell stays as a gentle constant, not a
-                // far-field boost.
+                // amplitude is gone.
                 float far = clamp(dist / 48.0, 0.0, 1.0);
                 vec2 g = texture(du_NoisePack, uv + drift).rg - 0.5;
                 g += (texture(du_NoisePack, uvR - drift * 1.3).gr - 0.5) * 0.9 * (1.0 - far);
@@ -229,12 +215,8 @@ public class SodiumShaderLoaderMixin {
                         if (!(du_MatEnabled > 0.5 && du_matId(v_TexCoord) == 2.0)) discard;
                         fragColor = vec4(0.0);
                     }
-                    // Stage D: sun's-eye colored-shadow pass. Emit a flat occluder tint (rgb) + opacity (a)
-                    // into the tint map; bypass ALL water surface shading (no SSR/refraction/sky/waves/fog),
-                    // so normal frames (du_ShadowPass==0) are untouched. Glass/other translucent: dyed albedo
-                    // (Sodium's pre-fog `color`). Water: the material's shallow/deep tint, or excluded.
                     else if (du_inUV(v_TexCoord, du_WaterStillUV) || du_inUV(v_TexCoord, du_WaterFlowUV)) {
-                        if (du_WaterColoredShadows < 0.5) discard;   // water off → write no occlusion at all
+                        if (du_WaterColoredShadows < 0.5) discard;
                         fragColor = vec4(mix(du_ShallowColor, du_DeepColor, 0.5), du_ColoredWaterOpacity);
                     } else {
                         fragColor = vec4(color.rgb, color.a);
@@ -260,7 +242,7 @@ public class SodiumShaderLoaderMixin {
                     vec3 du_flatAlb = _linearFog(vec4(textureLod(u_BlockTex, du_wSprC, 4.0).rgb
                             * v_Color.rgb, 1.0), v_FragDistance, u_FogColor, u_EnvironmentFog,
                             u_RenderFog, fadeFactor).rgb;
-                    // Geometry-time sun shadow (the root-cause fix for the shore gap): sample the
+                    // Geometry-time sun shadow: sample the
                     // sun map at THIS fragment's interpolated d_WorldPos — the exact light-space
                     // position, no depth-buffer reconstruction. The composite receiver's covered
                     // path is retired (at grazing incidence its reconstruction slid whole blocks
@@ -303,12 +285,6 @@ public class SodiumShaderLoaderMixin {
                             du_wShadowMul = mix(vec3(1.0), du_SunTint,
                                     du_wsh * (1.0 / 24.0) * du_SunGate * du_SunStr
                                     * smoothstep(0.0, 0.06, du_wedge));
-                            // Stage D colored tint (draw-time): covered pixels return identity in the
-                            // composite before its colored sample, so ice/water tint here. Projected
-                            // through du_ColoredVP — the VP the (one-frame-old) map was DRAWN with —
-                            // so a world point lands on the same texel every frame (no jitter).
-                            // 24-tap unrotated spiral (wide = averages texel-snap edge flips; fixed
-                            // angles = deterministic per world point); COLOR is one center tap.
                             if (du_ColoredOn > 0.5) {
                                 vec4 du_wclc = du_ColoredVP
                                         * vec4(d_WorldPos + du_waveWorld * du_SunTexelW * 2.0, 1.0);
@@ -697,7 +673,7 @@ public class SodiumShaderLoaderMixin {
                 }""";
 
     /**
-     * P2-8 wavy foliage, vertex globals: the sway-weight mask (atlas UV space, built by
+     * Wavy foliage, vertex globals: the sway-weight mask (atlas UV space, built by
      * {@code DUFoliage}) and the wind uniforms. One texture fetch per vertex classifies foliage —
      * no sprite loops, no block IDs. The wind is a cheap two-octave directionless sine field,
      * world-anchored like the water waves.
@@ -740,7 +716,7 @@ public class SodiumShaderLoaderMixin {
                 }""";
 
     /**
-     * Path B material system, fragment globals: the material-class atlas (R8, block-atlas UV space,
+     * Material system, fragment globals: the material-class atlas (R8, block-atlas UV space,
      * built by {@code DUMaterialAtlas}) + the ice-absorption knobs. One NEAREST fetch classifies a
      * fragment — replaces sprite-UV-bounds loops. IDs match the {@code DUMaterialAtlas.MAT_*} constants.
      */
@@ -755,7 +731,7 @@ public class SodiumShaderLoaderMixin {
             uniform float du_IceAlphaMax;
             uniform vec3 du_IceDeepColor;
             uniform float du_IceReflectivity;
-            // Planar reflection (P2): mirrored-camera render, sampled at screen UV. The virtual image
+            // Planar reflection: mirrored-camera render, sampled at screen UV. The virtual image
             // projects to the same pixel as the surface point covering it, so a direct screen-UV fetch
             // is the correct planar lookup; waves just perturb the UV. Alpha 0 = no geometry there.
             uniform sampler2D du_PlanarTex;
@@ -763,17 +739,8 @@ public class SodiumShaderLoaderMixin {
             uniform float du_PlanarDistort;
             uniform float du_PlanarStrength;
             uniform float du_PlanarPlaneRel;   // planeY - camY (camera-relative plane height)
-            // P3 sky-in-reflection: texels with alpha 0 (no mirrored geometry) resolve to a
-            // horizon->zenith gradient by the reflected ray's world elevation (SSR's fallback
-            // colors, bound by DUPlanarReflection). viewDir = camera->surface in VIEW space; the
-            // mirror across the horizontal plane just negates world Y.
             uniform vec3 du_PlanarSkyZenith;
             uniform vec3 du_PlanarSkyHorizon;
-            // du_WaveAmplitude is declared in WATER_GLOBALS, which is prepended ahead of this
-            // block in the same fsh (and whose install is gated on the same fog anchor).
-            // Draw-time sun shadows for ice faces (composite-side shadowing of translucents is
-            // data-starved and zebra'd; here the TRUE face normal + the exact camera-relative
-            // position the map was drawn in + self-depth from the ice-depth producer all exist).
             uniform sampler2D du_SunShadowMap;
             uniform mat4 du_SunVP;
             uniform float du_SunShadowOn;
@@ -787,7 +754,7 @@ public class SodiumShaderLoaderMixin {
             // Spatial widen (×) for the DRAW-TIME kernels only — composite softness is TAA-based
             // and the water-mask history damp keeps it from converging on ice/water.
             uniform float du_SunDrawSoftScale;
-            // Stage D colored shadows on the draw-time path: the composite returns identity on
+            // colored shadows on the draw-time path: the composite returns identity on
             // covered pixels before its colored sample, so ice/water sample the occluder maps here.
             uniform sampler2D du_ColoredDepthMap;
             uniform sampler2D du_ColoredTintMap;
@@ -803,7 +770,7 @@ public class SodiumShaderLoaderMixin {
             // divided by this — normalized constants silently rescaled with coverage and put 1-block
             // casters inside the bias (lit rims, flickering thin-ice self-shadow).
             uniform float du_SunDepthRange;
-            // Entity/player shadow map (P2-4): separate UNWARPED map with its own tightened VP,
+            // Entity/player shadow map: separate UNWARPED map with its own tightened VP,
             // so held items and mobs cast onto vertical ice faces the composite receiver skips.
             uniform sampler2D du_SunEntityMap;
             uniform mat4 du_SunEntityVP;
@@ -824,7 +791,7 @@ public class SodiumShaderLoaderMixin {
             // Height correction: the FBO was mirrored across ONE plane, but ice tops (y+0.0) and water
             // surfaces (y-0.11) sit at different heights. A surface dh above the plane needs its sample
             // shifted down by P11*dh/|viewZ| in UV (virtual image offset 2*dh world -> ndc/2), else the
-            // reflection detaches from the surface at grazing (the "sandwich gap"). P11 = 1/invProj[1][1].
+            // reflection detaches from the surface at grazing. P11 = 1/invProj[1][1].
             vec2 du_planarUv(vec2 suv, float surfRelY, float viewZ) {
                 float du_dh = surfRelY - du_PlanarPlaneRel;
                 return clamp(vec2(suv.x,
@@ -836,10 +803,9 @@ public class SodiumShaderLoaderMixin {
             """;
 
     /**
-     * Ice absorption (retires the ice-glass-clear bug): translucent ice fragments get a through-ice
-     * depth fog + alpha floor from the same opaque-depth snapshot water uses, so a frozen lake reads
-     * frosty instead of showing the bare seabed. Injected BEFORE the water body on the same fog
-     * anchor (so it lands ahead of the water if-chain; water sprites never match MAT_ICE, no overlap).
+     * Ice absorption: translucent ice fragments get a through-ice depth fog + alpha floor from the same opaque-depth
+     * snapshot water uses, so a frozen lake reads frosty instead of showing the bare seabed. Injected BEFORE the
+     * water body on the same fog anchor (so it lands ahead of the water if-chain; water sprites never match MAT_ICE, no overlap).
      * Rides the water infra: du_OpaqueDepth/du_viewPos exist only when the water inject succeeded.
      */
     @Unique
@@ -919,8 +885,6 @@ public class SodiumShaderLoaderMixin {
                                 du_iceShadowMul = mix(vec3(1.0), du_SunTint,
                                         du_ssh * (2.0 / 24.0) * du_SunGate * du_SunStr
                                         * smoothstep(0.0, 0.06, du_sedge));
-                                // Stage D colored tint (draw-time) — see the WATER_BODY twin:
-                                // projected through du_ColoredVP (the one-frame-old map's own VP).
                                 if (du_ColoredOn > 0.5) {
                                     vec4 du_sclc = du_ColoredVP
                                             * vec4(d_WorldPos + du_iceNw * du_SunTexelW * 2.0, 1.0);
@@ -982,7 +946,7 @@ public class SodiumShaderLoaderMixin {
                             }
                         }
                     }
-                    // Ice reflections (P1-2b): planar sample when the mirror pass ran (exact, ghost-free),
+                    // Ice reflections: planar sample when the mirror pass ran (exact, ghost-free),
                     // else SSR G-buffer stash. Face normal recomputed from d_WorldPos (attachment-1
                     // normal isn't readable here); front-face gate mirrors the water write. Ice F0 ~0.02
                     // (IOR 1.31); du_IceReflectivity scales the fresnel either way.
@@ -993,11 +957,8 @@ public class SodiumShaderLoaderMixin {
                         if (du_iNoV > 0.0) {
                             float du_ifres = clamp((0.02 + 0.98 * pow(1.0 - du_iNoV, 5.0)) * du_IceReflectivity, 0.0, 1.0)
                                     * du_iceFade;
-                            // Planar only on horizontal ice AT the plane (a frozen lake top). The
-                            // height correction fixes alignment, not content — anything raised is
-                            // mirrored across the wrong plane and reflects things a true mirror at
-                            // its own height wouldn't (the night "shadow patch" / phantom edge
-                            // reflections). Raised or vertical ice -> SSR fallback.
+                            // Planar only on horizontal ice AT the plane. The
+                            // height correction fixes alignment, not content.
                             if (du_PlanarEnabled > 0.5 && du_iceNw.y > 0.7
                                     && abs(d_WorldPos.y - du_PlanarPlaneRel) < 0.5) {
                                 vec4 du_ipr = texture(du_PlanarTex, du_planarUv(du_iuv, d_WorldPos.y, du_Pi.z));
@@ -1021,12 +982,12 @@ public class SodiumShaderLoaderMixin {
     private static void elysiumapi$injectNormals(Identifier id, CallbackInfoReturnable<String> cir) {
         String src = cir.getReturnValue();
         if (src == null || id == null || !id.getPath().contains("block_layer_opaque")) {
-            return;     // only the terrain block shaders; includes/other shaders pass through untouched
+            return;
         }
         // Never inject while an Iris pack is active/loading (same hazard as GlDeviceShaderInjectMixin:
-        // pack terrain programs may compile through this loader under the same ids). Pack toggled off →
-        // Sodium recompiles through here again and the inject lands normally. Uncached poll on purpose.
-        if (studio.elysium.api.render.compat.DUIrisCompat.shaderPackActiveNow()) {
+        // pack terrain programs may compile through this loader under the same ids).
+        // Pack toggled off -> Sodium recompiles through here again and the inject lands normally.
+        if (shaderPackActiveNow()) {
             return;
         }
 
@@ -1044,7 +1005,7 @@ public class SodiumShaderLoaderMixin {
                     .replace(declAnchor, declAnchor + "\nout vec3 d_WorldPos;")
                     .replace(posAnchor, posAnchor + "\n    d_WorldPos = position;");
 
-            // Emissive weight for the scene-HDR bloom bright-buffer (P2-1): blocklight 15 (an emitter's
+            // Emissive weight for the scene-HDR bloom bright-buffer: blocklight 15 (an emitter's
             // own faces) lands at lightmap texel u ~0.969, blocklight 14 (a lit neighbor) at ~0.906 — the
             // ramp between them isolates emitter faces. Skylight (v) is ignored, so sunlit albedo never
             // registers. Uses the already-verified anchors, so no extra fail path in the vsh.
@@ -1054,7 +1015,7 @@ public class SodiumShaderLoaderMixin {
                             + "\n    du_EmissiveW = clamp((_vert_tex_light_coord.x - 0.93) / 0.03, 0.0, 1.0);");
             DUEmissiveBuffer.markVshReady();
 
-            // P2-3 shadow distortion warp: during the sun's-eye re-invokes (du_ShadowWarp = bias, bound
+            // Shadow distortion warp: during the sun's-eye re-invokes (du_ShadowWarp = bias, bound
             // by DUShadowPass; 0 = inert on normal frames) warp clip xy so near-camera geometry gets more
             // shadow-map texels. Non-linear, so it must live here, not in the light matrix. The receiver
             // (du_shadow_apply) applies the identical warp to its lookup. Technique from Complementary
@@ -1071,19 +1032,16 @@ public class SodiumShaderLoaderMixin {
     }""");
                 DUShadowData.markWarpReady();
             }
-            // No else: a missing anchor just leaves the warp off (runtimeWarpBias stays 0 both sides).
 
             // Displace water vertices with a Gerstner sum and emit the analytic surface normal
             // (du_WaveNormal) so the fsh lights the displaced geometry. The displacement is
-            // injected BETWEEN the position decl and the normals injects `d_WorldPos = position;` (the
-            // second replace lands before that line), so d_WorldPos — and gl_Position, computed later from
-            // `position` — both pick up the displaced position. Water-vert gated by the same atlas UV.
+            // injected BETWEEN the position decl and the normals injects `d_WorldPos = position;`, so
+            // d_WorldPos — and gl_Position, computed later from `position`, picks up the displaced position.
+            // Water-vert gated by the same atlas UV.
             out = out
                     .replace(declAnchor, declAnchor + WATER_VTX_GLOBALS)
                     .replace(posAnchor, posAnchor + WATER_VTX_DISPLACE);
 
-            // P2-8 wavy foliage: same anchors, lands closest to the position decl (before the water
-            // displace and d_WorldPos), so normals/shadows/gl_Position all see the swayed position.
             out = out
                     .replace(declAnchor, declAnchor + FOLIAGE_VTX_GLOBALS)
                     .replace(posAnchor, posAnchor + FOLIAGE_VTX_DISPLACE);
@@ -1113,18 +1071,18 @@ public class SodiumShaderLoaderMixin {
                     .replace(mainAnchor, mainAnchor
                             + "\n    if (du_ReflPass > 0.5 && d_WorldPos.y < du_ReflClipRel) discard;");
 
-            // Path B material atlas: shared globals for the emissive tag + ice branch below (one
+            // Material atlas: shared globals for the emissive tag + ice branch below (one
             // program serves all passes, so a single decl covers opaque/cutout/translucent).
             out = out.replace(declAnchor, declAnchor + MATERIAL_GLOBALS);
 
-            // Scene-HDR bloom bright-buffer (P2-1): location=3 (1 = normals above, 2 = du_WaterGbuf below)
+            // Scene-HDR bloom bright-buffer: location=3 (1 = normals above, 2 = du_WaterGbuf below)
             // carries emissive-weighted lit color, HDR-consumed by the bloom prefilter. Zeroed at main head
             // (the attachment is cleared per frame, but every fragment must still write the output);
             // the real write lands after Sodium's final fragColor line, where `color` is the lit albedo.
             // Weight = max(blocklight-15 vertex weight, sprite-UV whitelist match): the light heuristic
             // only catches non-full level-15 emitters (lanterns); torches (14), soul lanterns (10), and
             // full-cube emitters whose faces sample the neighbor's light (glowstone, sea lantern, redstone
-            // lamp) are tagged by material via du_EmissiveUV — bounds bound by DUEmissiveBuffer at begin
+            // lamp) are tagged by material via du_EmissiveUV — bounds by DUEmissiveBuffer at begin
             // TAIL, count 0 (unbound/atlas not ready) leaves the loop inert.
             final String emissiveFogAnchor =
                     "fragColor = _linearFog(color, v_FragDistance, u_FogColor, u_EnvironmentFog, u_RenderFog, fadeFactor);";
@@ -1151,12 +1109,8 @@ public class SodiumShaderLoaderMixin {
             if (out.contains(waterFogAnchor)) {
                 out = out
                         .replace(declAnchor, declAnchor + WATER_GLOBALS)
-                        // Clear the SSR gbuf for every fragment of the shared program (non-water translucent
-                        // pixels then read mask 0); water fragments overwrite it in the body below.
                         .replace(mainAnchor, mainAnchor + "\n    du_WaterGbuf = vec4(0.0);")
                         .replace(waterFogAnchor, waterFogAnchor + WATER_BODY)
-                        // Ice absorption: second replace on the SAME anchor lands the ice branch between
-                        // the anchor line and WATER_BODY (the anchor text survives the first replace).
                         .replace(waterFogAnchor, waterFogAnchor + ICE_BODY);
                 DUWater.markFshReady();
             } else {

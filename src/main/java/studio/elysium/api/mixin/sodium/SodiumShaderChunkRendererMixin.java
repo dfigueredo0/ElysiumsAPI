@@ -28,7 +28,7 @@ import java.lang.reflect.Method;
  * passes, so the injected terrain shader (see {@link SodiumShaderLoaderMixin}) writes world-space
  * normals via MRT into the look stack's normal buffer.
  *
- * <p> {@code begin} binds the target's real GL FBO via raw GL ({@code GlTexture.getFbo} → {@code _glBindFramebuffer})
+ * <p> {@code begin} binds the target's real GL FBO via raw GL ({@code GlTexture.getFbo} -> {@code _glBindFramebuffer})
  * and then applies pipeline state, so at {@code begin}'s TAIL the FBO is current and raw-GL MRT manipulation is valid.
  * {@code end} runs while that same FBO is still bound (nothing rebinds during the draw), so it's where we restore
  * the single color draw buffer and detach.</p>
@@ -37,8 +37,8 @@ import java.lang.reflect.Method;
  * normal/coverage output — so the MRT binding is scoped to non-translucent passes only. </p>
  *
  * <p>The {@code TerrainRenderPass} param is taken via {@link Coerce} and {@code isTranslucent()} read
- * reflectively (the same soft-compat approach as {@code DUIrisCompat}). The bound FBO is the main target
- * regardless, so size the normals texture from {@link Minecraft#getMainRenderTarget()}.</p>
+ * reflectively. The bound FBO is the main target regardless, so size the normals texture from
+ * {@link Minecraft#getMainRenderTarget()}.</p>
  *
  * <p><b>Fail-soft:</b> {@code require = 0} so a renamed method on a newer Sodium silently no-ops instead
  * of crashing; reflection/GL failures disable capture (treated as "translucent" = skip) rather than
@@ -47,18 +47,12 @@ import java.lang.reflect.Method;
 @Mixin(targets = "net.caffeinemc.mods.sodium.client.render.chunk.ShaderChunkRenderer", remap = false)
 public class SodiumShaderChunkRendererMixin {
 
-    /** True between a non-translucent {@code begin}'s attach and its matching {@code end} detach. */
     @Unique
     private static boolean elysiumapi$attached = false;
-
-    /** True between the translucent water-gbuf attach and its matching {@code end} detach. */
     @Unique
     private static boolean elysiumapi$waterGbufAttached = false;
-
-    /** True between the non-translucent emissive bright-buffer attach and its {@code end} detach. */
     @Unique
     private static boolean elysiumapi$emissiveAttached = false;
-
     @Unique
     private static Method elysiumapi$isTranslucent;
     @Unique
@@ -85,8 +79,7 @@ public class SodiumShaderChunkRendererMixin {
     private void elysiumapi$attachNormals(@Coerce Object pass, @Coerce Object fog, @Coerce Object sampler,
                                             GpuBufferSlice fogBuffer, @Coerce Object texelBuffer,
                                               CallbackInfo ci) {
-        // During the sun's-eye / planar-reflection re-invokes another FBO is bound; never attach the
-        // normals MRT to it.
+        // During the sun's-eye / planar-reflection re-invokes another FBO is bound; never attach the normals MRT to it.
         if (DUShadowPass.isActive() || DUPlanarReflection.isActive()
                 || elysiumapi$isTranslucent(pass) || !DUNormalBuffer.shouldCapture()) {
             return;
@@ -127,7 +120,7 @@ public class SodiumShaderChunkRendererMixin {
         } catch (Throwable t) {
             elysiumapi$emissiveAttached = false;
             DUEmissiveBuffer.markShaderFailed("attach threw: " + t.getClass().getSimpleName());
-            ElysiumAPI.LOGGER.warn("[Dragon Universe] Emissive bright-buffer attach failed; terrain "
+            ElysiumAPI.LOGGER.warn("[Elysium's API] Emissive bright-buffer attach failed; terrain "
                     + "emissive bloom disabled (terrain unaffected).", t);
         }
     }
@@ -176,7 +169,7 @@ public class SodiumShaderChunkRendererMixin {
 
     /**
      * P2-8 wavy foliage: bind the sway mask + wind uniforms onto the terrain program at EVERY pass's
-     * {@code begin} TAIL — plants draw in the non-translucent (cutout) passes, and the sun's-eye
+     * {@code begin} TAIL — plants draw in the non-translucent passes, and the sun's-eye
      * shadow re-invoke shares the program so the shadow map sways in step. Missing uniforms (inject
      * absent/failed) are silent no-ops inside {@code bindUniforms}.
      */
@@ -187,13 +180,13 @@ public class SodiumShaderChunkRendererMixin {
         try {
             DUFoliage.bindUniforms();
         } catch (Throwable t) {
-            DUFoliage.enabled = false;   // fail-soft: sway off, terrain untouched
+            DUFoliage.enabled = false;
         }
     }
 
     /**
      * Planar reflection sampling: bind the reflection texture + knobs at the translucent
-     * {@code begin} TAIL (water/ice fragments consume it; du_PlanarEnabled=0 falls back to SSR).
+     * {@code begin} TAIL (water/ice fragments consume it).
      */
     @Inject(method = "begin", at = @At("TAIL"), require = 0)
     private void elysiumapi$bindPlanar(@Coerce Object pass, @Coerce Object fog, @Coerce Object sampler,
@@ -205,12 +198,11 @@ public class SodiumShaderChunkRendererMixin {
         try {
             DUPlanarReflection.bindSamplerUniforms();
         } catch (Throwable ignored) {
-            // fail-soft: shader reads du_PlanarEnabled 0 → SSR fallback
         }
     }
 
     /**
-     * Path B material atlas: bind the material-class texture + knobs at EVERY pass's {@code begin}
+     * Material atlas: bind the material-class texture + knobs at EVERY pass's {@code begin}
      * TAIL — the emissive tag reads it in opaque/cutout, the ice branch in translucent, and the
      * shared program means one bind covers all. Missing uniforms are silent no-ops.
      */
@@ -226,10 +218,9 @@ public class SodiumShaderChunkRendererMixin {
     }
 
     /**
-     * Stage D: bind the colored-shadow flags onto the terrain program at the translucent {@code begin} TAIL.
-     * Runs on every translucent pass (not just while the shadow re-invoke is active) so {@code du_ShadowPass}
-     * is reliably 0 for the normal water draw and 1 only inside the nested tint re-invoke — see
-     * {@link DUShadowPass#bindColoredShadowUniforms}.
+     * Bind the colored-shadow flags onto the terrain program at the translucent {@code begin} TAIL.
+     * Runs on every translucent pass so {@code du_ShadowPass} is reliably 0 for the normal water draw
+     * and 1 only inside the nested tint re-invoke — see {@link DUShadowPass#bindColoredShadowUniforms}.
      */
     @Inject(method = "begin", at = @At("TAIL"), require = 0)
     private void elysiumapi$bindColoredShadow(@Coerce Object pass, @Coerce Object fog, @Coerce Object sampler,
@@ -245,7 +236,6 @@ public class SodiumShaderChunkRendererMixin {
                 DUShadowPass.bindColoredShadowUniforms();
             }
         } catch (Throwable ignored) {
-            // best-effort; a missing uniform just leaves the shadow tint branch inert
         }
     }
 
@@ -258,7 +248,7 @@ public class SodiumShaderChunkRendererMixin {
     private void elysiumapi$attachWaterGbuf(@Coerce Object pass, @Coerce Object fog, @Coerce Object sampler,
                                             GpuBufferSlice fogBuffer, @Coerce Object texelBuffer,
                                                 CallbackInfo ci) {
-        // CRITICAL: never attach the screen-size water G-buffer during the colored shadow re-invoke — the
+        // never attach the screen-size water G-buffer during the colored shadow re-invoke — the
         // bound FBO is the shadow-resolution tint target, so a mismatched-size COLOR_ATTACHMENT2 would make
         // it incomplete and silently drop every translucent tint write (empty colored-shadow map).
         if (DUShadowPass.isActive() || !elysiumapi$isTranslucent(pass) || !DUSsrData.enabled
@@ -274,7 +264,7 @@ public class SodiumShaderChunkRendererMixin {
             elysiumapi$waterGbufAttached = true;
         } catch (Throwable t) {
             elysiumapi$waterGbufAttached = false;
-            ElysiumAPI.LOGGER.warn("[Dragon Universe] Water SSR G-buffer attach failed; SSR disabled "
+            ElysiumAPI.LOGGER.warn("[Elysium's API] Water SSR G-buffer attach failed; SSR disabled "
                     + "this frame (terrain + water unaffected).", t);
         }
     }
@@ -299,7 +289,7 @@ public class SodiumShaderChunkRendererMixin {
         try {
             DUNormalBuffer.detach();
         } catch (Throwable t) {
-            ElysiumAPI.LOGGER.warn("[Dragon Universe] Geometry-normals MRT detach failed.", t);
+            ElysiumAPI.LOGGER.warn("[Elysium's API] Geometry-normals MRT detach failed.", t);
         }
     }
 
@@ -312,7 +302,7 @@ public class SodiumShaderChunkRendererMixin {
         try {
             DUEmissiveBuffer.detach();
         } catch (Throwable t) {
-            ElysiumAPI.LOGGER.warn("[Dragon Universe] Emissive bright-buffer detach failed.", t);
+            ElysiumAPI.LOGGER.warn("[Elysium's API] Emissive bright-buffer detach failed.", t);
         }
     }
 
@@ -325,7 +315,7 @@ public class SodiumShaderChunkRendererMixin {
         try {
             DUWaterGbuffer.detach();
         } catch (Throwable t) {
-            ElysiumAPI.LOGGER.warn("[Dragon Universe] Water SSR G-buffer detach failed.", t);
+            ElysiumAPI.LOGGER.warn("[Elysium's API] Water SSR G-buffer detach failed.", t);
         }
     }
 

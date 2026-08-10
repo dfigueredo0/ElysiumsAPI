@@ -40,7 +40,8 @@ public final class DUShadowData {
     public static boolean waterShadowProbe = false;
 
     // ---- Receiver tunables (debug panel) ----------------------------------------------------------
-    public static boolean enabled = false;
+    // The single on/off is DUShadowPass.enabled (Phase 0 item 5): the producer flag builds the map
+    // AND gates the apply pass, so one switch does what two used to.
     /** Tiny constant depth-compare nudge (normalized [0,1] depth) for stubborn acne. Keep ~0; the
      *  normal-offset below does the real work and is range-independent (this term scales with the range). */
     public static float depthBias = 0.0F;

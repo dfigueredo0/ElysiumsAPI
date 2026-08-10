@@ -61,7 +61,7 @@ public final class DUWaterFogData {
                 .putFloat(0.0F);
         // uShaft: strength zeroed when the sun's-eye map isn't live this frame (sampler is inert;
         // mirrors the pass gate in DUPostChain so the shader never marches a stale light matrix).
-        float shaft = (DUShadowData.enabled
+        float shaft = (studio.elysium.api.render.post.DUShadowPass.isEnabled()
                 && studio.elysium.api.render.post.DUShadowPass.hasMap()
                 && studio.elysium.api.render.post.DUShadowPass.depthView() != null)
                 ? DUWaterData.shaftStrength : 0.0F;
