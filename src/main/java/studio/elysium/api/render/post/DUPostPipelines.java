@@ -302,24 +302,6 @@ public final class DUPostPipelines {
             .withUniform("DUFog", UniformType.UNIFORM_BUFFER)
             .build();
 
-    /** SMAA 1x (P2): edge detection (redmean + local contrast adaptation). */
-    public static final RenderPipeline SMAA_EDGES = post("du_post_smaa_edges", "du_smaa_edges")
-            .withSampler("InSampler")
-            .build();
-
-    /** SMAA 1x (P2): blending-weight calculation from the edges + area/search LUTs. */
-    public static final RenderPipeline SMAA_WEIGHTS = post("du_post_smaa_weights", "du_smaa_weights")
-            .withSampler("EdgesSampler")
-            .withSampler("AreaSampler")
-            .withSampler("SearchSampler")
-            .build();
-
-    /** SMAA 1x (P2): neighbourhood blend of the scene along the dominant edge axis. */
-    public static final RenderPipeline SMAA_BLEND = post("du_post_smaa_blend", "du_smaa_blend")
-            .withSampler("InSampler")
-            .withSampler("WeightsSampler")
-            .build();
-
     /** rim light: Fresnel edge glow from the Task 3 normals, added onto the scene. */
     public static final RenderPipeline RIM = postAdditive("du_post_rim", "du_rim")
             .withSampler("NormalSampler")
@@ -373,9 +355,6 @@ public final class DUPostPipelines {
         event.registerPipeline(GODRAY_COMPOSITE);
         event.registerPipeline(RIM);
         event.registerPipeline(WETNESS);
-        event.registerPipeline(SMAA_EDGES);
-        event.registerPipeline(SMAA_WEIGHTS);
-        event.registerPipeline(SMAA_BLEND);
         event.registerPipeline(TONEMAP);
     }
 }

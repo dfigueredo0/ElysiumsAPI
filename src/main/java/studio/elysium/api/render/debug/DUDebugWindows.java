@@ -63,7 +63,7 @@ public final class DUDebugWindows {
     private static final float[] sceneBloomStrength = { DULookData.sceneBloomStrength };
     private static final float[] emissiveBloomStrength = { DULookData.emissiveBloomStrength };
     private static final float[] taaBlend = { DUTaaData.blendFactor };
-    private static final float[] taaOffcenter = { DUTaaData.offcenterRejection };
+    private static final float[] taaClipGamma = { DUTaaData.clipGamma };
     private static final float[] taaWaterDamp = { DUTaaData.waterDamp };
     private static final float[] taaJitterScale = { DUTaaData.jitterScale };
 
@@ -486,8 +486,8 @@ public final class DUDebugWindows {
                 if (ImGui.sliderFloat("History blend", taaBlend, 0.0f, 0.97f)) {
                     DUTaaData.blendFactor = taaBlend[0];
                 }
-                if (ImGui.sliderFloat("Off-center rejection", taaOffcenter, 0.0f, 1.0f)) {
-                    DUTaaData.offcenterRejection = taaOffcenter[0];
+                if (ImGui.sliderFloat("Variance clip gamma", taaClipGamma, 0.5f, 2.5f)) {
+                    DUTaaData.clipGamma = taaClipGamma[0];
                 }
                 if (ImGui.sliderFloat("Water history damp", taaWaterDamp, 0.0f, 1.0f)) {
                     DUTaaData.waterDamp = taaWaterDamp[0];
@@ -502,12 +502,6 @@ public final class DUDebugWindows {
                     DUTaaData.jitterScale = taaJitterScale[0];
                 }
                 ImGui.text(String.format("jitter NDC = (%.5f, %.5f)", DUTaaData.jitterX, DUTaaData.jitterY));
-                ImGui.separator();
-                ImGui.text("SMAA 1x (P2-6, mellow port): morphological edge AA on the final frame.");
-                ImGui.text("Optional polish — TAA already antialiases; try it with TAA off.");
-                if (ImGui.checkbox("SMAA", DUPostChain.smaaEnabled)) {
-                    DUPostChain.smaaEnabled = !DUPostChain.smaaEnabled;
-                }
             }
 
             if (ImGui.collapsingHeader("Wavy Foliage (P2-8)")) {

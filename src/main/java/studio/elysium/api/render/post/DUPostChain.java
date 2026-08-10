@@ -78,15 +78,8 @@ public final class DUPostChain {
     private static final float GODRAY_FADE_IN = 1.5F;
     private static final float GODRAY_FADE_OUT = 2.5F;
 
-    // SMAA precomputed LUTs (from the mellow shaderpack, MIT — see NOTICE), loaded on demand by the
-    // texture manager the first frame SMAA runs.
-    private static final Identifier SMAA_AREA_LUT =
-            Identifier.fromNamespaceAndPath(ElysiumAPI.MODID, "textures/effect/smaa_area.png");
-    private static final Identifier SMAA_SEARCH_LUT =
-            Identifier.fromNamespaceAndPath(ElysiumAPI.MODID, "textures/effect/smaa_search.png");
-
     // Image color-grade LUTs (strip format: 32 blue slices of 32x32 = 1024x32, generated assets),
-    // loaded on demand by the texture manager like the SMAA LUTs. Order matches the debug combo.
+    // loaded on demand by the texture manager. Order matches the debug combo.
     private static final Identifier[] GRADE_LUTS = {
             Identifier.fromNamespaceAndPath(ElysiumAPI.MODID, "textures/effect/lut_identity.png"),
             Identifier.fromNamespaceAndPath(ElysiumAPI.MODID, "textures/effect/lut_teal_orange.png"),
@@ -188,17 +181,6 @@ public final class DUPostChain {
     private static final PostTarget ssrSrc =
             new PostTarget("DU ssr src", GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING);
 
-    // SMAA 1x (P2-6, adapted from mellow, MIT — see NOTICE): edges + blend weights, and the scene
-    // copy the neighbourhood-blend pass reads. Default off — TAA already antialiases; this is
-    // optional polish for TAA-off setups (or on top, at the cost of a little extra softening).
-    public static boolean smaaEnabled = false;
-    private static boolean warnedSmaa = false;
-    private static final PostTarget smaaEdges =
-            new PostTarget("DU smaa edges", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING);
-    private static final PostTarget smaaWeights =
-            new PostTarget("DU smaa weights", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING);
-    private static final PostTarget smaaSrc =
-            new PostTarget("DU smaa src", GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING);
     // Temporal history — last frame's SSR output (rgb) + water mask (a). The SSR pass reads
     // it; right after, the just-written main color is copied here for next frame. Single buffer (read in
     // the pass, written by the copy after) — no ping-pong needed.
@@ -358,9 +340,6 @@ public final class DUPostChain {
             ssrSrc.close();
             ssrHistory.close();
             ssrHistoryValid = false;
-            smaaEdges.close();
-            smaaWeights.close();
-            smaaSrc.close();
             DUWaterGbuffer.close();
             DUSsrData.close();
             DUWaterFogData.close();
@@ -1114,42 +1093,6 @@ public final class DUPostChain {
                 }
             } else {
                 taaHistoryValid = false;           // stale history must not be blended on re-enable
-            }
-
-            // SMAA 1x (P2-6): edges -> blend weights -> neighbourhood blend. LAST (after the TAA
-            // resolve, whose history was already stashed) so it antialiases the final presented
-            // frame and never feeds back into the temporal accumulation. Fail-soft in its own scope.
-            if (smaaEnabled) {
-                try {
-                    var areaTex = mc.getTextureManager().getTexture(SMAA_AREA_LUT);
-                    var searchTex = mc.getTextureManager().getTexture(SMAA_SEARCH_LUT);
-                    GpuTextureView areaView = areaTex.getTextureView();
-                    GpuTextureView searchView = searchTex.getTextureView();
-                    smaaEdges.ensure(w, h);
-                    smaaWeights.ensure(w, h);
-                    smaaSrc.ensure(w, h);
-                    runPass(enc, "DU smaa edges", smaaEdges.view, DUPostPipelines.SMAA_EDGES,
-                            pass -> pass.bindTexture("InSampler", mainColorView, clamp));
-                    runPass(enc, "DU smaa weights", smaaWeights.view, DUPostPipelines.SMAA_WEIGHTS, pass -> {
-                        // Edges + area LUT must be LINEAR (the searches decode bilinear edge
-                        // pairs); the search LUT must be NEAREST.
-                        pass.bindTexture("EdgesSampler", smaaEdges.view, clamp);
-                        pass.bindTexture("AreaSampler", areaView, clamp);
-                        pass.bindTexture("SearchSampler", searchView, depthClamp);
-                    });
-                    enc.copyTextureToTexture(mainColor, smaaSrc.texture, 0, 0, 0, 0, 0, w, h);
-                    runPass(enc, "DU smaa blend", mainColorView, DUPostPipelines.SMAA_BLEND, pass -> {
-                        pass.bindTexture("InSampler", smaaSrc.view, clamp);
-                        pass.bindTexture("WeightsSampler", smaaWeights.view, depthClamp);
-                    });
-                } catch (Exception e) {
-                    smaaEnabled = false;
-                    if (!warnedSmaa) {
-                        warnedSmaa = true;
-                        ElysiumAPI.LOGGER.warn("[Dragon Universe] SMAA pass failed; disabling SMAA "
-                                + "only (the rest of the look stack is unaffected).", e);
-                    }
-                }
             }
 
             // debug: snapshot the final (graded) frame for the inspector (owned RGBA8 texture).

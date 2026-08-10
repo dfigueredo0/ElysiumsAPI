@@ -21,7 +21,7 @@ import java.nio.ByteBuffer;
  * {@code projection * viewRotation} (both camera-relative, matching the {@link DUViewData}
  * capture convention); {@code uCamDelta} (vec4, 16) — {@code currentCamPos - previousCamPos}
  * in world space (w unused); {@code uParams} (vec4, 16) — {@code (blendFactor,
- * offcenterRejection, historyValid, pad)}.</p>
+ * clipGamma, historyValid, waterDamp)}.</p>
  *
  * <p>{@link #setFrame} must be called every frame (even while disabled) right after the camera
  * matrices are captured, so the "previous" state is never stale when the effect is toggled on.</p>
@@ -33,8 +33,9 @@ public final class DUTaaData {
     public static boolean enabled = false;
     /** History weight: higher = smoother/more converged, more ghosting risk. */
     public static float blendFactor = 0.65F;
-    /** Jessie's off-center rejection strength (0 = off, 1 = full) — reduces ghosting. */
-    public static float offcenterRejection = 0.8F;
+    /** Variance-clip width in sigmas (the gamma in mu ± gamma*sigma). Lower = tighter box, less
+     *  ghosting, more flicker; higher = the reverse. ~1.0-1.5 is the useful range. */
+    public static float clipGamma = 1.25F;
     /**
      * History-weight multiplier on water pixels (water G-buffer mask). Water is animated geometry
      * with no motion vectors, so full-strength history low-passes the wave animation into a cloudy
@@ -149,7 +150,7 @@ public final class DUTaaData {
         cpu.position(64);
         cpu.putFloat(deltaX).putFloat(deltaY).putFloat(deltaZ).putFloat(0.0F);
         cpu.putFloat(blendFactor);
-        cpu.putFloat(offcenterRejection);
+        cpu.putFloat(clipGamma);
         cpu.putFloat(historyValid ? 1.0F : 0.0F);
         cpu.putFloat(waterMaskUsable ? waterDamp : 1.0F);
         cpu.flip();
