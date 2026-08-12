@@ -143,7 +143,7 @@ void main() {
         return;
     }
 
-    // Mask-only pixels (fresnel 0 = planar handled the reflection): keep the mask alpha for the
+    // Mask-only pixels (fresnel 0): keep the mask alpha for the
     // TAA damp + history, skip the dead raymarch.
     if (g.b <= 0.0) {
         fragColor = vec4(scene, 1.0);

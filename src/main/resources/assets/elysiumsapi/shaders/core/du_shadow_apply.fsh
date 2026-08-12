@@ -11,10 +11,11 @@
 
 uniform sampler2D DepthSampler;    // main scene depth (.r)
 uniform sampler2D NormalSampler;   // geometry-normals MRT: rgb = world-space normal (terrain), a = coverage
-uniform sampler2D ShadowSampler;   // sun's-eye depth map (.r), orthographic (linear depth)
-uniform sampler2D ColoredDepthSampler; // Stage D: translucent-occluder sun's-eye depth (.r)
+uniform sampler2D Shadow0Sampler;  // cascade 0 (tightest/near) sun's-eye depth (.r), ortho linear depth
+uniform sampler2D Shadow1Sampler;  // cascade 1
+uniform sampler2D Shadow2Sampler;  // cascade 2 (widest — old single-map semantics)
+uniform sampler2D ColoredDepthSampler; // Stage D: translucent-occluder sun's-eye depth (.r), cascade-2 extent
 uniform sampler2D ColoredTintSampler;  // Stage D: translucent-occluder tint (rgb) + opacity (a)
-uniform sampler2D EntityShadowSampler; // P2-4: entity/BE sun's-eye depth (.r), UNWARPED, same light VP
 uniform sampler2D OpaqueDepthSampler;  // pre-translucent depth snapshot (translucent-cover gate)
 uniform sampler2D CausticSampler;      // packed noise (REPEAT) — caustic pattern source
 
@@ -24,20 +25,26 @@ layout(std140) uniform DUView {
     mat4 uProj;
 };
 
-layout(std140) uniform DUShadow {  // DUShadowData
-    mat4 uLightVP;                  // camera-relative light view-projection (the map was drawn with this)
+layout(std140) uniform DUShadow {  // DUShadowData (448 B)
+    mat4 uCascadeVP[3];             // camera-relative light view-projections (shared view/z; xy extent varies)
     mat4 uInvProjBob;               // bob-inclusive inverse projection (matches the depth buffer)
     mat4 uInvViewBob;               // bob-inclusive inverse modelview (-> camera-relative world)
     vec4 uBias;                     // x=depthBias, y=normalOffset, z=slopeBias, w=strength
     vec4 uSun;                      // xyz = world sun dir, w = horizon fade
-    vec4 uTint;                     // rgb = shadow tint, w = texelWorld (2*coverage/resolution)
+    vec4 uTint;                     // rgb = shadow tint, w = free
     vec4 uPcf;                      // x=filter radius (texels), y=tap count, z=penumbra scale, w=temporal IGN offset
     vec4 uColored;                  // Stage D: x=strength, y=filter taps, z=filter radius (texels), w=enabled
-    vec4 uWarp;                     // P2-3/4: x = distortion bias (0 = no warp), y = entity map on, z = entity texelWorld, w = depth range (world blocks)
-    mat4 uEntityVP;                 // P2-4: entity map light VP (terrain light space, clip tightened)
+    vec4 uCascadeTexel;             // xyz = world blocks-per-texel per cascade, w = depth range (world blocks)
     vec4 uDebug;                    // x = water-shadow probe, y = camera-relative sea level, zw = camera abs XZ
     vec4 uCaustic;                  // x = strength (0 = off), y = pattern scale (cycles/block), z = scroll offset, w = unused
 };
+
+// GLSL 330: sampler arrays cannot be indexed per-fragment, so cascade access branches explicitly.
+float du_shadowTap(int c, vec2 uv) {
+    return c == 0 ? texture(Shadow0Sampler, uv).r
+         : c == 1 ? texture(Shadow1Sampler, uv).r
+         :          texture(Shadow2Sampler, uv).r;
+}
 
 in vec2 texCoord;
 out vec4 fragColor;
@@ -106,31 +113,35 @@ void main() {
     vec4 wr = uInvViewBob * vec4(viewPosFromDepth(texCoord, d), 1.0);
     vec3 worldRel = wr.xyz / wr.w;
 
-    // Normal-offset bias (the ONLY range-independent bias) then project into light space. Push the receiver
-    // off its surface in WORLD space, sized to ONE shadow texel (uTint.w = 2*coverage/resolution, world
-    // blocks per texel) times the grazing slope. This clears self-shadow acne on steep faces with the
-    // minimum push, so it never peter-pans short casters and auto-tracks the texel as render distance
-    // rescales coverage. uBias.y = base texels, uBias.z = extra texels per unit grazing slope.
-    // Cap raised 4 -> 8: with the shadow azimuth locked, raked faces exceed the old cap's ~76°
-    // incidence all day and the slope bias saturated — acne no slider could reach.
+    // Cascade selection FIRST (unbiased projection): take the tightest cascade whose light-space
+    // UV sits inside a small margin — the margin keeps the PCF kernel + bias reprojection from
+    // sampling across the cascade edge. Entities are in cascade 0 too (flushed after terrain), so
+    // one selection covers everything; the old separate entity map + max() combine are gone.
     float graze = clamp(tan(acos(clamp(NdotL, 0.0, 1.0))), 0.0, 8.0);
-    vec3 du_worldBase = worldRel;   // P2-4: entity sample re-biases from here with ITS texel size
-    worldRel += N * uTint.w * (uBias.y + uBias.z * graze);
-    vec4 lc = uLightVP * vec4(worldRel, 1.0);
-    vec3 ndc = lc.xyz / lc.w;
-    // P2-3 near-packing warp: the map was drawn with vertices warped by xy /= (|xy|·bias + 1-bias)
-    // (more texels near the coverage center = the camera); apply the IDENTICAL warp to the lookup so
-    // it lands on the same texel. Technique from Complementary, adapted via mellow (MIT — NOTICE).
-    // Side effect on PCF: a texel-radius kernel spans less world near the camera → contact shadows
-    // sharpen close-up and soften with distance, which is the desirable direction. z untouched
-    // (no 0.2 depth compression), so all depth-bias tuning keeps its meaning.
-    if (uWarp.x > 0.0) {
-        ndc.xy /= length(ndc.xy) * uWarp.x + (1.0 - uWarp.x);
+    vec3 du_worldBase = worldRel;
+    int cascade = 2;
+    for (int c = 0; c < 2; c++) {
+        vec4 plc = uCascadeVP[c] * vec4(worldRel, 1.0);
+        vec2 puv = (plc.xy / plc.w) * 0.5 + 0.5;
+        if (all(greaterThanEqual(puv, vec2(0.02))) && all(lessThanEqual(puv, vec2(0.98)))) {
+            cascade = c;
+            break;
+        }
     }
+    // Normal-offset bias (the ONLY range-independent bias), sized to the SELECTED cascade's texel
+    // (uCascadeTexel[c], world blocks per texel) times the grazing slope — the near cascade's small
+    // texel keeps contact shadows tight, the far cascade's big texel still clears acne. uBias.y =
+    // base texels, uBias.z = extra texels per unit grazing slope; graze capped at 8 (see history).
+    float du_texelW = uCascadeTexel[cascade];
+    worldRel += N * du_texelW * (uBias.y + uBias.z * graze);
+    vec4 lc = uCascadeVP[cascade] * vec4(worldRel, 1.0);
+    vec3 ndc = lc.xyz / lc.w;
     vec2 suv = ndc.xy * 0.5 + 0.5;
     float fragDepth = ndc.z * 0.5 + 0.5;
 
-    // Outside the map (or behind the light) -> lit.
+    // Outside the last map (or behind the light) -> lit. A cascaded scheme still needs a rule for
+    // "past the last cascade": clamp-margin selection above guarantees 0/1 are in-bounds; only the
+    // widest can run out here.
     if (any(lessThan(suv, vec2(0.0))) || any(greaterThan(suv, vec2(1.0))) || fragDepth > 1.0) {
         fragColor = vec4(1.0);
         return;
@@ -141,12 +152,13 @@ void main() {
     // Slope-scaled LIGHT-SPACE depth bias: the world-space normal offset degenerates on faces
     // edge-on to the sun (push ⊥ light = zero depth separation — the waterline hatching on
     // vertical faces). Grows with graze; ~0.08 world blocks per graze unit, divided by the live
-    // depth range (uWarp.w) so it survives coverage rescaling with render distance.
-    float du_range = max(uWarp.w, 32.0);
+    // depth range (uCascadeTexel.w) so it survives coverage rescaling with render distance.
+    float du_range = max(uCascadeTexel.w, 32.0);
     float refDepth = fragDepth - uBias.x - graze * (0.08 / du_range);
 
     // ---- PCF ---------------------------------------------------------------------------------------
-    vec2 texel = 1.0 / vec2(textureSize(ShadowSampler, 0));
+    // Same resolution on all cascades, so one texel size serves the kernels.
+    vec2 texel = 1.0 / vec2(textureSize(Shadow0Sampler, 0));
     int taps = int(max(1.0, uPcf.y));
     float radius = uPcf.x;                              // filter half-extent, in shadow-map texels
     // Per-pixel kernel rotation. uPcf.w is the golden-ratio temporal offset: 0 without the TAA
@@ -170,12 +182,12 @@ void main() {
             float r = sqrt(fi / float(bsTaps));
             float theta = fi * GOLDEN_ANGLE + rot;
             vec2 off = vec2(cos(theta), sin(theta)) * (r * bsRadius) * texel;
-            float occ = texture(ShadowSampler, suv + off).r;
+            float occ = du_shadowTap(cascade, suv + off);
             if (occ < refDepth) { blockerSum += occ; blockerCount += 1.0; }
         }
-        // "Nothing in front -> fully lit" fast-out — but only when the entity map can't add shadow
-        // (P2-4): with it on, fall through with the terrain fraction at 0 instead of returning.
-        if (blockerCount < 0.5 && uWarp.y < 0.5) { fragColor = vec4(1.0); return; }
+        // "Nothing in front -> fully lit" fast-out (entities live in the cascades now, so the
+        // blocker search already saw them — no fall-through exception needed).
+        if (blockerCount < 0.5) { fragColor = vec4(1.0); return; }
         if (blockerCount >= 0.5) {
             float avgBlocker = blockerSum / blockerCount;
             radius = min(radius + (refDepth - avgBlocker) * uPcf.z, 48.0);
@@ -188,43 +200,19 @@ void main() {
         float r = sqrt(fi / float(taps));               // even disk-area coverage (matches SSAO)
         float theta = fi * GOLDEN_ANGLE + rot;          // golden-angle spiral + per-pixel rotation
         vec2 off = vec2(cos(theta), sin(theta)) * (r * radius) * texel;
-        float occ = texture(ShadowSampler, suv + off).r;
+        float occ = du_shadowTap(cascade, suv + off);
         shadowed += (refDepth <= occ) ? 0.0 : 1.0;      // 1 per occluded tap
     }
     float shadowFrac = shadowed / float(taps);          // 0 lit .. 1 fully shadowed (the soft penumbra)
 
-    // ---- P2-4: entity/block-entity shadows -----------------------------------------------------------
-    // Own UNWARPED, TIGHTER map (clip xy scaled to ±ENTITY_COVERAGE; z shared with the terrain light
-    // space, so depth semantics carry over). Own projection via uEntityVP, and the normal-offset bias
-    // re-applied at the ENTITY map's texel size (uWarp.z — far smaller than the terrain texel, so
-    // thin casters keep their feet-contact shadow instead of the bias swallowing it). Cheaper spiral;
-    // combined by max (either map occludes). Covered pixels never reach here — the terrain
-    // shader's own entity-map sample handles ice faces and the water surface.
-    if (uWarp.y > 0.5) {
-        vec3 du_ewr = du_worldBase + N * uWarp.z * (uBias.y + uBias.z * graze);
-        vec4 du_elc = uEntityVP * vec4(du_ewr, 1.0);
-        vec3 du_endc = du_elc.xyz / du_elc.w;
-        vec2 esuv = du_endc.xy * 0.5 + 0.5;
-        if (all(greaterThanEqual(esuv, vec2(0.0))) && all(lessThanEqual(esuv, vec2(1.0)))) {
-            float erefDepth = (du_endc.z * 0.5 + 0.5) - uBias.x;
-            vec2 etexel = 1.0 / vec2(textureSize(EntityShadowSampler, 0));
-            int etaps = min(taps, 8);
-            float eshadowed = 0.0;
-            for (int i = 0; i < etaps; i++) {
-                float fi = float(i) + 0.5;
-                float r = sqrt(fi / float(etaps));
-                float theta = fi * GOLDEN_ANGLE + rot;
-                vec2 off = vec2(cos(theta), sin(theta)) * (r * uPcf.x) * etexel;
-                float occ = texture(EntityShadowSampler, esuv + off).r;
-                eshadowed += (erefDepth <= occ) ? 0.0 : 1.0;
-            }
-            shadowFrac = max(shadowFrac, eshadowed / float(etaps));
-        }
+    // Fade the shadow out near the WIDEST cascade's edge only (the shadow-distance boundary reads as
+    // a soft ramp, not a ring). Inner cascades hand over to the next cascade before their edge — the
+    // 0.02 selection margin guarantees it — so fading them would just dim valid shadow.
+    float distFade = 1.0;
+    if (cascade == 2) {
+        float edge = min(min(suv.x, 1.0 - suv.x), min(suv.y, 1.0 - suv.y));
+        distFade = smoothstep(0.0, 0.06, edge);
     }
-    // Fade the shadow out as the receiver nears the map's edge, so the shadow-distance boundary is a soft
-    // ramp instead of a hard line (the cutoff would otherwise read as a visible ring at coverage radius).
-    float edge = min(min(suv.x, 1.0 - suv.x), min(suv.y, 1.0 - suv.y));
-    float distFade = smoothstep(0.0, 0.06, edge);
     float shadow = shadowFrac * gate * uBias.w * distFade;
 
     // Start from the opaque shadow multiply (lit -> white, shadowed -> dark uTint).
@@ -239,6 +227,11 @@ void main() {
     // double-tints under the opaque shadow. (Covered pixels — the surface being ITSELF in the
     // colored occluder map — never reach here; they returned identity above.)
     if (uColored.w > 0.5) {
+        // The tint map is drawn at the WIDEST cascade's extent — project into IT explicitly (the
+        // selected cascade's suv would land on the wrong texels whenever cascade != 2). Depth
+        // semantics are shared across cascades, so refDepth carries over unchanged.
+        vec4 du_clc = uCascadeVP[2] * vec4(worldRel, 1.0);
+        vec2 csuv = (du_clc.xy / du_clc.w) * 0.5 + 0.5;
         int ctaps = int(max(1.0, uColored.y));
         float crad = uColored.z;
         float coloredFrac = 0.0;
@@ -247,11 +240,11 @@ void main() {
             float r = sqrt(fi / float(ctaps));
             float theta = fi * GOLDEN_ANGLE + rot;
             vec2 off = vec2(cos(theta), sin(theta)) * (r * crad) * texel;
-            float cocc = texture(ColoredDepthSampler, suv + off).r;
+            float cocc = texture(ColoredDepthSampler, csuv + off).r;
             coloredFrac += (refDepth <= cocc) ? 0.0 : 1.0;   // translucent occluder closer than the receiver
         }
         coloredFrac /= float(ctaps);
-        vec4 ctint = texture(ColoredTintSampler, suv);       // rgb = occluder tint, a = opacity
+        vec4 ctint = texture(ColoredTintSampler, csuv);      // rgb = occluder tint, a = opacity
         // No (1 - shadowFrac) gate: the tint also recolors OPAQUE shadows under the translucent
         // occluder (a cactus shadow under red glass reads dark-red, not plain dark) — stylized
         // church-interior look over strict physics, per design choice 2026-07-16.

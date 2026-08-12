@@ -118,7 +118,12 @@ public final class DUGodrayData {
         cpu.clear();
         cpu.putFloat(sunU).putFloat(sunV).putFloat(sunGate).putFloat(intensity);
         cpu.putFloat(density).putFloat(decay).putFloat(weight).putFloat((float) sampleCount);
-        cpu.putFloat(sunColor.x).putFloat(sunColor.y).putFloat(sunColor.z).putFloat(godrayEnabled ? 1.0F : 0.0F);
+        // P3-2 slice 3: physically grounded shaft color — the authored sun color scaled by the
+        // atmosphere's sun transmittance (red shafts at sunset, none once the sun sets). (1,1,1)
+        // while the LUT system is off, preserving the old look.
+        var st = studio.elysium.api.render.sky.DUAtmosphereLuts.sunTransmittance;
+        cpu.putFloat(sunColor.x * st.x).putFloat(sunColor.y * st.y).putFloat(sunColor.z * st.z)
+                .putFloat(godrayEnabled ? 1.0F : 0.0F);
         cpu.putFloat(rimColor.x).putFloat(rimColor.y).putFloat(rimColor.z).putFloat(rimStrength * elevGate);
         cpu.putFloat(rimPower).putFloat(rimEnabled ? 1.0F : 0.0F).putFloat(0F).putFloat(0F);
         cpu.putFloat(sunDirX).putFloat(sunDirY).putFloat(sunDirZ).putFloat(0F);

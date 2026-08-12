@@ -1,6 +1,5 @@
 package studio.elysium.api.render.foliage;
 
-import com.mojang.blaze3d.opengl.GlStateManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.TextureAtlas;
@@ -35,7 +34,13 @@ import java.util.Map;
  */
 public final class DUFoliage {
     /** Texture unit for the mask on Sodium's program (water uses 6/7 — stay clear). */
-    private static final int MASK_UNIT = 8;
+    // Unit 15: OUTSIDE GlStateManager's tracked range (0-11) and shared by nothing else (shadow
+    // maps sit on 12-14). The old unit 8 collided with DUWater's noise pack AND sat inside the
+    // tracked range, where one raw (cache-bypassing) bind of another texture desyncs the cache and
+    // every later cached mask rebind silently no-ops — sway dead, no error (found 2026-08-11 via
+    // the bind probe: real unit 8 held a foreign texture while the cache believed the mask was
+    // bound). Untracked unit + raw binds = the same proven idiom as the shadow-map units.
+    private static final int MASK_UNIT = 15;
     private static final int MASK_SIZE = 1024;
 
     public static boolean enabled = true;
@@ -131,7 +136,7 @@ public final class DUFoliage {
         } catch (Throwable t) {
             if (!warnedBuild) {
                 warnedBuild = true;
-                ElysiumAPI.LOGGER.warn("[Dragon Universe] Foliage mask build failed; wavy foliage disabled.", t);
+                ElysiumAPI.LOGGER.warn("[Elysium's API] Foliage mask build failed; wavy foliage disabled.", t);
             }
             enabled = false;
             return 0;
@@ -168,9 +173,12 @@ public final class DUFoliage {
             if (maskGlId == 0) {
                 maskGlId = GL11C.glGenTextures();
             }
-            // Build on the mask's own unit so no Sodium sampler binding on the active unit is clobbered.
-            GlStateManager._activeTexture(GL13_TEXTURE0 + MASK_UNIT);
-            GlStateManager._bindTexture(maskGlId);
+            // Build on the mask's own unit so no Sodium sampler binding on the active unit is
+            // clobbered. RAW GL: GlStateManager.TEXTURES only tracks units 0-11 — unit 15 through
+            // it throws AIOOBE, and raw calls on an untracked unit can't desync its cache as long
+            // as the active unit is restored to the value it believes (0).
+            org.lwjgl.opengl.GL13C.glActiveTexture(GL13_TEXTURE0 + MASK_UNIT);
+            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, maskGlId);
             // Reset unpack state: mid-session rebuilds run after animated-sprite uploads which leave
             // GL_UNPACK_ROW_LENGTH/SKIP_* set for sub-image copies — with them nonzero our tightly
             // packed 1024x1024 upload reads with the wrong stride and the weights land on the wrong
@@ -186,17 +194,18 @@ public final class DUFoliage {
             GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_WRAP_T, GL12C.GL_CLAMP_TO_EDGE);
             GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, 0, GL30C.GL_R8, MASK_SIZE, MASK_SIZE, 0,
                     GL11C.GL_RED, GL11C.GL_UNSIGNED_BYTE, buf);
-            GlStateManager._activeTexture(GL13_TEXTURE0);
+            org.lwjgl.opengl.GL13C.glActiveTexture(GL13_TEXTURE0);
         } finally {
             MemoryUtil.memFree(buf);
         }
     }
 
     /**
-     * Bind the foliage uniforms + mask onto Sodium's currently-bound terrain program. Called at every
-     * pass's {@code begin} TAIL (cutout plants draw in the non-translucent passes; the shadow re-invoke
-     * shares the program, so the shadow map sways identically). Missing uniforms (inject absent) are
-     * silent no-ops via the location check.
+     * Bind the foliage uniforms + mask onto the currently-bound terrain program — Sodium's (every
+     * pass {@code begin} TAIL; cutout plants draw in the non-translucent passes; the shadow re-invoke
+     * shares the program, so the shadow map sways identically) or the vanilla backend's
+     * ({@code trySetup} RETURN via {@code DUEntityNormals.onDrawSetup}). Missing uniforms (inject
+     * absent) are silent no-ops via the location check.
      */
     public static void bindUniforms() {
         int prog = GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM);
@@ -210,17 +219,30 @@ public final class DUFoliage {
         if (!on) {
             return;
         }
-        GlStateManager._activeTexture(GL13_TEXTURE0 + MASK_UNIT);
-        GlStateManager._bindTexture(mask);
-        GlStateManager._activeTexture(GL13_TEXTURE0);
+        // RAW GL on the untracked unit (see MASK_UNIT). The sampler-object slot is cleared too:
+        // a leftover GpuSampler bound on the unit would override the mask's NEAREST/clamp params.
+        org.lwjgl.opengl.GL13C.glActiveTexture(GL13_TEXTURE0 + MASK_UNIT);
+        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, mask);
+        org.lwjgl.opengl.GL13C.glActiveTexture(GL13_TEXTURE0);
+        org.lwjgl.opengl.GL33C.glBindSampler(MASK_UNIT, 0);
         u1i(prog, "du_FoliageMask", MASK_UNIT);
-        float partial = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
-        u1f(prog, "du_FolTime", (mc.level.getGameTime() + partial) * 0.05F);   // ~seconds
+        u1f(prog, "du_FolTime", currentTime());
         var cam = mc.gameRenderer.getMainCamera().position();
         u2f(prog, "du_FolCam", (float) (cam.x % 4096.0), (float) (cam.z % 4096.0));
         float gust = 1.0F + rainBoost * mc.level.getRainLevel(1.0F);
         u1f(prog, "du_FolStrength", strength * gust);
         u1f(prog, "du_FolSpeed", speed);
+    }
+
+    /** The sway clock bound as {@code du_FolTime} (~seconds). Single formula — the P3-1
+     *  velocity pass stashes this each frame as the "previous" phase. 0 without a level. */
+    public static float currentTime() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) {
+            return 0.0F;
+        }
+        float partial = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
+        return (mc.level.getGameTime() + partial) * 0.05F;
     }
 
     private static final int GL13_TEXTURE0 = 0x84C0; // GL13C.GL_TEXTURE0

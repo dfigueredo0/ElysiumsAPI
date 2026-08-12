@@ -51,7 +51,7 @@ public final class DUFogData {
     public static float borderEnd = 1.0F;
     /** Base fog colour before atmosphere tint + day/night dimming. */
     public static final Vector3f baseColor = new Vector3f(0.75F, 0.80F, 0.90F);
-    /** Tint the fog by the current dimension's Rayleigh-derived warm/cool (DUAtmosphereTint). */
+    /** Tint the fog by the Rayleigh-intuition warm/cool constants (DUGradeData.autoSky*). */
     public static boolean atmosphereTint = true;
     /** Forward-scatter phase sharpness of the sunward warm colour. */
     public static float warmPower = 8.0F;

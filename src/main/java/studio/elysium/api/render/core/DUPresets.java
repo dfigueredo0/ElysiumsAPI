@@ -11,6 +11,7 @@ import studio.elysium.api.ElysiumAPI;
 import studio.elysium.api.render.foliage.DUFoliage;
 import studio.elysium.api.render.post.DUPostChain;
 import studio.elysium.api.render.post.DUShadowPass;
+import studio.elysium.api.render.sky.DUAtmosphereLuts;
 import studio.elysium.api.render.sky.DUSkyRenderer;
 import studio.elysium.api.render.water.DUWater;
 import studio.elysium.api.render.water.DUWaterSim;
@@ -50,6 +51,7 @@ public final class DUPresets {
             DUTaaData.class, DUWaterData.class, DUWetData.class,
             DUFoliage.class, DUMaterialAtlas.class, DUPostChain.class,
             DUWater.class, DUWaterSim.class, DUShadowPass.class, DUSkyRenderer.class,
+            DUAtmosphereLuts.class,
     };
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -88,7 +90,7 @@ public final class DUPresets {
             Files.writeString(dir().resolve(sanitize(name) + ".json"), GSON.toJson(out));
             return null;
         } catch (Throwable t) {
-            ElysiumAPI.LOGGER.warn("[Dragon Universe] Preset save failed.", t);
+            ElysiumAPI.LOGGER.warn("[Elysium's API] Preset save failed.", t);
             return t.getClass().getSimpleName() + ": " + t.getMessage();
         }
     }
@@ -130,7 +132,7 @@ public final class DUPresets {
             }
             return null;
         } catch (Throwable t) {
-            ElysiumAPI.LOGGER.warn("[Dragon Universe] Preset load failed.", t);
+            ElysiumAPI.LOGGER.warn("[Elysium's API] Preset load failed.", t);
             return t.getClass().getSimpleName() + ": " + t.getMessage();
         }
     }
@@ -159,7 +161,7 @@ public final class DUPresets {
         try {
             Files.deleteIfExists(dir().resolve(sanitize(name) + ".json"));
         } catch (IOException t) {
-            ElysiumAPI.LOGGER.warn("[Dragon Universe] Preset delete failed.", t);
+            ElysiumAPI.LOGGER.warn("[Elysium's API] Preset delete failed.", t);
         }
     }
 

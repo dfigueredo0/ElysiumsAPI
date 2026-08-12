@@ -52,10 +52,10 @@ public final class DUGradeData {
     public static final Vector3f skyWarm = new Vector3f(1.0F, 0.85F, 0.6F);   // manual warm
     public static final Vector3f skyCool = new Vector3f(0.7F, 0.8F, 1.0F);    // manual cool
 
-    // Per-dimension atmosphere hook: when on, the sky-tint strength/warm/cool come from the current
-    // dimension's atmosphere (DUAtmosphereTint sets the auto* values below) instead of the manual ones —
-    // thick atmosphere = strong, airless = ~none, scatter colour drives the warm/cool. skyDimScale is a
-    // live master multiplier on the auto strength. The auto strength is stored RAW (pre-scale).
+    // Legacy sky-tint hook: the auto* values below are Earth-like constants (their per-dimension
+    // feeder, DUAtmosphereTint, was retired in P3-2 — the physical atmosphere in DUAtmosphereLuts
+    // is the per-dimension path now). Kept because the fog tint and cloud ambient still read them;
+    // skyDimScale is a live master multiplier on the auto strength (stored RAW, pre-scale).
     public static boolean skyFromDimension = false;
     public static float skyDimScale = 1.0F;
     public static float autoSkyStrength = 0.3F;

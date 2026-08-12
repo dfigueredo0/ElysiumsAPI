@@ -95,6 +95,7 @@ public final class DUSkyRenderer {
             // skybox is off; they lazily re-create on the next enabled frame.
             DUSkyData.close();
             DUCubemap.closeAll();
+            DUAtmosphereLuts.close();
         }
     }
 
@@ -303,6 +304,10 @@ public final class DUSkyRenderer {
 
             CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
 
+            // P3-2: (re)generate the atmosphere LUTs before any layer samples them. Fail-soft
+            // inside; when it latches off, the atmosphere layer below is skipped.
+            DUAtmosphereLuts.prepare(encoder, SUN_DIR);
+
             if (drawable > 0) {
                 DUSkyData.uploadLayers(layers);
                 for (int i = 0; i < layers.size() && i < DUSkyData.MAX_LAYERS; i++) {
@@ -327,6 +332,12 @@ public final class DUSkyRenderer {
                     if (sampled && bindView == null) {
                         continue;
                     }
+                    // P3-2: the atmosphere layer draws from the sky-view LUT; without it (gen
+                    // failed/latched) there is nothing correct to draw — skip, vanilla sky shows.
+                    boolean atmosphere = layer.type == DUSkyLayer.Type.ATMOSPHERE;
+                    if (atmosphere && !DUAtmosphereLuts.ready()) {
+                        continue;
+                    }
 
                     int idx = i;
                     GpuTextureView view = bindView;
@@ -336,6 +347,11 @@ public final class DUSkyRenderer {
                         pass.setPipeline(pipeline);
                         pass.setUniform("DUSkyView", DUSkyData.viewSlice());
                         pass.setUniform("DUSkyLayer", DUSkyData.layerSlice(idx));
+                        if (atmosphere) {
+                            pass.setUniform("DUAtmo", DUAtmosphereLuts.uboSlice());
+                            pass.bindTexture("SkyViewSampler", DUAtmosphereLuts.skyViewView(),
+                                    RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
+                        }
                         if (view != null) {
                             pass.bindTexture("Sampler0", view, sampler);
                         }
@@ -372,7 +388,7 @@ public final class DUSkyRenderer {
         } catch (Exception e) {
             if (!warnedOnce) {
                 warnedOnce = true;
-                ElysiumAPI.LOGGER.warn("[Dragon Universe] Sky/planet composite failed; disabling. "
+                ElysiumAPI.LOGGER.warn("[Elysium's API] Sky/planet composite failed; disabling. "
                         + "The AFTER_SKY hook may need to move.", e);
             }
             enabled = false;

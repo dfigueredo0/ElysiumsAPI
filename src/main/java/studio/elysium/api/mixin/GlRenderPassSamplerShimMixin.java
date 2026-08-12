@@ -79,7 +79,7 @@ public abstract class GlRenderPassSamplerShimMixin {
                         RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
                 String key = e.getKey() + "@" + (p.info() != null ? p.info().getLocation() : "?");
                 if (elysiumapi$shimLogged.add(key)) {
-                    ElysiumAPI.LOGGER.info("[Dragon Universe] Iris sampler shim: filled missing {} "
+                    ElysiumAPI.LOGGER.info("[Elysium's API] Iris sampler shim: filled missing {} "
                             + "for pipeline {} (Iris #3137 workaround).", e.getKey(),
                             p.info() != null ? p.info().getLocation() : "?");
                 }

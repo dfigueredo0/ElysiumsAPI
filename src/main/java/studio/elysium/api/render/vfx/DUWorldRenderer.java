@@ -98,7 +98,7 @@ public final class DUWorldRenderer {
             effect.run();
         } catch (Exception e) {
             deadEffects.add(name);
-            ElysiumAPI.LOGGER.warn("[Dragon Universe] VFX effect '{}' failed; disabling that effect only.", name, e);
+            ElysiumAPI.LOGGER.warn("[Elysium's API] VFX effect '{}' failed; disabling that effect only.", name, e);
         }
     }
 }

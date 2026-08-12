@@ -39,7 +39,7 @@ import studio.elysium.api.render.core.DUWaterData;
 import studio.elysium.api.render.core.DUWetData;
 import net.minecraft.core.BlockPos;
 import studio.elysium.api.render.core.DUWaterFogData;
-import studio.elysium.api.render.sky.DUAtmosphereTint;
+import studio.elysium.api.render.sky.DUAtmosphereLuts;
 import studio.elysium.api.render.vfx.DUWorldRenderer;
 import studio.elysium.api.render.water.DUWater;
 
@@ -320,6 +320,7 @@ public final class DUPostChain {
             DUEmissiveBuffer.close();
             taaSrc.close();
             taaHistory.close();
+            DUVelocityBuffer.close();
             taaHistoryValid = false;
             ssao.close();
             ssaoBlur.close();
@@ -397,7 +398,7 @@ public final class DUPostChain {
         } catch (Exception e) {
             if (!vfxWarnedOnce) {
                 vfxWarnedOnce = true;
-                ElysiumAPI.LOGGER.warn("[Dragon Universe] VFX draw into HDR overlay failed; dropping VFX this frame (look stack unaffected).", e);
+                ElysiumAPI.LOGGER.warn("[Elysium's API] VFX draw into HDR overlay failed; dropping VFX this frame (look stack unaffected).", e);
             }
         } finally {
             RenderSystem.outputColorTextureOverride = null;
@@ -478,7 +479,7 @@ public final class DUPostChain {
             DUCloudData.enabled = false;
             if (!warnedClouds) {
                 warnedClouds = true;
-                ElysiumAPI.LOGGER.warn("[Dragon Universe] Volumetric cloud pass failed; disabling "
+                ElysiumAPI.LOGGER.warn("[Elysium's API] Volumetric cloud pass failed; disabling "
                         + "clouds only (the rest of the look stack is unaffected).", e);
             }
         }
@@ -491,7 +492,6 @@ public final class DUPostChain {
         // writer can re-clear the buffer and wipe earlier normals. Resets a guard only (the actual clear
         // happens on next frame's first DUNormalBuffer.attach); safe to run unconditionally.
         DUNormalBuffer.beginFrame();
-        DUPlanarReflection.beginFrame();
         // Arm the SSR water-gbuf clear for the next frame's first writer (same rationale as the normal buffer).
         DUWaterGbuffer.beginFrame();
         // Latch the emissive bright-buffer's freshness for this frame's bloom prefilter, re-arm its clear.
@@ -543,9 +543,6 @@ public final class DUPostChain {
         boolean gradeOn = DUGradeData.enabled || DUGradeData.skyEnabled || DUGradeData.cineActive()
                 || DUGradeData.lutActive();
         if (gradeOn) {
-            if (DUGradeData.skyFromDimension) {
-                DUAtmosphereTint.refresh();   // per-dimension atmosphere -> auto sky-tint (cached on change)
-            }
             gradeSrc.ensure(w, h);
             // Animated film grain: per-frame time (pauses with the game — grain freezing on pause is fine).
             DUGradeData.runtimeTime = (mc.level != null ? mc.level.getGameTime() : 0L)
@@ -589,6 +586,8 @@ public final class DUPostChain {
         // introduces a per-frame bob-sized reprojection error into every temporal consumer.
         DUTaaData.setFrame(bobbedProj, cam.viewRotationMatrix,
                 Minecraft.getInstance().gameRenderer.getMainCamera().position());
+        // P3-1 velocity: stash this frame's animated-path clocks as "previous" + re-arm the clear.
+        DUVelocityBuffer.captureFrame();
 
         // Project the mod's sun direction to screen space for the god-ray radial blur, with a
         // robust visibility gate. Naively gating on clip.w > 0 lets the sun's screen UV blow up as it
@@ -634,9 +633,6 @@ public final class DUPostChain {
         // atmosphere. Uploaded even when the pass is skipped — the god-ray mask reads the block
         // (its enable flag gates the coupling). Underwater the dedicated water fog owns the look.
         DUFogData.runtimeEnabled = DUFogData.enabled && !DUWater.isEyeInWater();
-        if (DUFogData.enabled && DUFogData.atmosphereTint) {
-            DUAtmosphereTint.refresh();   // cached per dimension; no-op unless the dimension changed
-        }
         float renderDist = mc.options.getEffectiveRenderDistance() * 16.0F;
         float depthFar = Math.max(renderDist * 4.0F, mc.options.cloudRange().get() * 16.0F);
         Vec3 camPos = mc.gameRenderer.getMainCamera().position();
@@ -671,7 +667,8 @@ public final class DUPostChain {
         // Reprojection data for every temporal consumer (SSR accumulation, SSAO temporal filter,
         // the TAA resolve): uploaded unconditionally so consumers work with the resolve itself off.
         DUTaaData.upload(taaHistoryValid,
-                DUWaterGbuffer.wasWrittenThisFrame() && DUWaterGbuffer.view() != null);
+                DUWaterGbuffer.wasWrittenThisFrame() && DUWaterGbuffer.view() != null,
+                DUVelocityBuffer.shouldCapture() && DUVelocityBuffer.view() != null);
 
         try {
             CommandEncoder enc = RenderSystem.getDevice().createCommandEncoder();
@@ -801,8 +798,6 @@ public final class DUPostChain {
             //    scope — a shadow failure disables shadows only, never the rest of the look stack.
             if (DUShadowPass.isEnabled() && DUShadowPass.hasMap() && DUNormalBuffer.view() != null) {
                 try {
-                    float shadowTexelWorld = 2.0F * DUShadowPass.coverageBlocks
-                            / Math.max(1, DUShadowPass.resolution);
                     // Stage D gate: sample the tint map only when it's actually been built this run, so the
                     // receiver never reads a garbage/unbuilt colored map. When off, bind the opaque depth as a
                     // harmless placeholder for the two colored samplers (uColored.w == 0 -> never read).
@@ -810,27 +805,24 @@ public final class DUPostChain {
                     DUShadowData.coloredRuntime = coloredOn;
                     GpuTextureView coloredDepth = coloredOn ? DUShadowPass.coloredDepthView() : DUShadowPass.depthView();
                     GpuTextureView coloredTint = coloredOn ? DUShadowPass.coloredTintView() : DUShadowPass.depthView();
-                    // P2-4: entity map — sampled only when actually drawn this frame; placeholder bind
-                    // (terrain depth) + zeroed flag otherwise.
-                    boolean entityOn = (DUShadowData.entityShadows || DUShadowData.playerShadow)
-                            && DUEntityShadow.wasDrawnThisFrame();
-                    DUShadowData.entityRuntime = entityOn;
-                    if (entityOn) {
-                        DUShadowData.entityVP.set(DUEntityShadow.viewProj());
-                        DUShadowData.entityTexelWorld = DUEntityShadow.texelWorld();
-                    }
-                    GpuTextureView entityDepth = entityOn ? DUEntityShadow.view() : DUShadowPass.depthView();
-                    DUShadowData.upload(DUShadowPass.lastLightViewProj(), DUShadowPass.lastSunDir(),
-                            shadowTexelWorld);
+                    // Cascades: entities flush straight into cascade 0, so there is no separate
+                    // entity map/VP to wire — the receiver's cascade selection covers them.
+                    DUShadowData.upload(
+                            new org.joml.Matrix4f[]{DUShadowPass.cascadeViewProj(0),
+                                    DUShadowPass.cascadeViewProj(1), DUShadowPass.cascadeViewProj(2)},
+                            DUShadowPass.lastSunDir(),
+                            new float[]{DUShadowPass.cascadeTexelWorld(0),
+                                    DUShadowPass.cascadeTexelWorld(1), DUShadowPass.cascadeTexelWorld(2)});
                     runPass(enc, "DU shadow apply", mainColorView, DUPostPipelines.SHADOW_APPLY, pass -> {
                         pass.setUniform("DUShadow", DUShadowData.slice());
                         pass.setUniform("DUView", DUViewData.slice());
                         pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
                         pass.bindTexture("NormalSampler", DUNormalBuffer.view(), depthClamp);
-                        pass.bindTexture("ShadowSampler", DUShadowPass.depthView(), depthClamp);
+                        pass.bindTexture("Shadow0Sampler", DUShadowPass.depthView(0), depthClamp);
+                        pass.bindTexture("Shadow1Sampler", DUShadowPass.depthView(1), depthClamp);
+                        pass.bindTexture("Shadow2Sampler", DUShadowPass.depthView(2), depthClamp);
                         pass.bindTexture("ColoredDepthSampler", coloredDepth, depthClamp);
                         pass.bindTexture("ColoredTintSampler", coloredTint, clamp);
-                        pass.bindTexture("EntityShadowSampler", entityDepth, depthClamp);
                         // Translucent-cover gate: no snapshot this frame -> main depth (diff 0, inert).
                         pass.bindTexture("OpaqueDepthSampler",
                                 DUWater.opaqueDepthView() != null ? DUWater.opaqueDepthView() : mainDepthView,
@@ -871,7 +863,7 @@ public final class DUPostChain {
                     DUWetData.enabled = false;
                     if (!warnedWet) {
                         warnedWet = true;
-                        ElysiumAPI.LOGGER.warn("[Dragon Universe] Wetness pass failed; disabling "
+                        ElysiumAPI.LOGGER.warn("[Elysium's API] Wetness pass failed; disabling "
                                 + "weather wetness only (the rest of the look stack is unaffected).", e);
                     }
                 }
@@ -916,7 +908,7 @@ public final class DUPostChain {
                     ssrHistoryValid = false;
                     if (!warnedSsr) {
                         warnedSsr = true;
-                        ElysiumAPI.LOGGER.warn("[Dragon Universe] SSR pass failed; disabling SSR only "
+                        ElysiumAPI.LOGGER.warn("[Elysium's API] SSR pass failed; disabling SSR only "
                                 + "(the rest of the look stack is unaffected).", e);
                     }
                 }
@@ -926,6 +918,25 @@ public final class DUPostChain {
             //      alpha-blended onto main (no scene copy — the pipeline's translucent blend does the
             //      mix). After SSR (reflections get fogged like the scene) and before the additive
             //      passes (god rays/bloom composite over the fogged scene). Fail-soft in its own scope.
+            // P3-2 slice 2: aerial perspective on opaque terrain from the AP atlas (physical base
+            // — the artistic fog composites on top of it). Sky pixels pass through untouched (the
+            // sky layer already carries the full-path atmosphere). Own fail-soft scope.
+            if (DUAtmosphereLuts.apEnabled && DUAtmosphereLuts.ready()
+                    && DUAtmosphereLuts.aerialView() != null) {
+                try {
+                    runPass(enc, "DU aerial perspective", mainColorView, DUPostPipelines.ATMO_AERIAL_APPLY, pass -> {
+                        pass.setUniform("DUView", DUViewData.slice());
+                        pass.setUniform("DUAtmo", DUAtmosphereLuts.uboSlice());
+                        pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
+                        pass.bindTexture("ApSampler", DUAtmosphereLuts.aerialView(), clamp);
+                    });
+                } catch (Exception e) {
+                    DUAtmosphereLuts.apEnabled = false;
+                    ElysiumAPI.LOGGER.warn("[Elysium's API] Aerial-perspective pass failed; "
+                            + "disabling it only (look stack unaffected).", e);
+                }
+            }
+
             if (DUFogData.runtimeEnabled) {
                 try {
                     // Cloud coupling: when the cloud pass ran this frame, fog reads its opacity and
@@ -944,7 +955,7 @@ public final class DUPostChain {
                     DUFogData.runtimeEnabled = false;
                     if (!warnedFog) {
                         warnedFog = true;
-                        ElysiumAPI.LOGGER.warn("[Dragon Universe] Atmospheric fog pass failed; disabling "
+                        ElysiumAPI.LOGGER.warn("[Elysium's API] Atmospheric fog pass failed; disabling "
                                 + "fog only (the rest of the look stack is unaffected).", e);
                     }
                 }
@@ -1071,7 +1082,13 @@ public final class DUPostChain {
                     boolean waterMaskUsable = DUWaterGbuffer.wasWrittenThisFrame()
                             && DUWaterGbuffer.view() != null;
                     var waterMaskView = waterMaskUsable ? DUWaterGbuffer.view() : taaSrc.view;
-                    DUTaaData.upload(taaHistoryValid, waterMaskUsable);
+                    // P3-1: terrain motion vectors. Usable = the terrain MRT attached the buffer
+                    // this frame (same predicate as the attach gate) and it exists; the flag rides
+                    // uCamDelta.w, so a placeholder bind is never sampled as velocity.
+                    boolean velUsable = DUVelocityBuffer.shouldCapture()
+                            && DUVelocityBuffer.view() != null;
+                    var velView = velUsable ? DUVelocityBuffer.view() : taaSrc.view;
+                    DUTaaData.upload(taaHistoryValid, waterMaskUsable, velUsable);
                     enc.copyTextureToTexture(mainColor, taaSrc.texture, 0, 0, 0, 0, 0, w, h);
                     runPass(enc, "DU taa resolve", mainColorView, DUPostPipelines.TAA_RESOLVE, pass -> {
                         pass.setUniform("DUView", DUViewData.slice());
@@ -1081,6 +1098,8 @@ public final class DUPostChain {
                                 taaHistoryValid ? taaHistory.view : taaSrc.view, clamp);
                         pass.bindTexture("DepthSampler", mainDepthView, depthClamp);
                         pass.bindTexture("WaterMaskSampler", waterMaskView, clamp);
+                        // NEAREST: a velocity interpolated across a silhouette edge points nowhere.
+                        pass.bindTexture("VelocitySampler", velView, depthClamp);
                     });
                     // Stash the resolved frame as next frame's history (read happened in the pass).
                     enc.copyTextureToTexture(mainColor, taaHistory.texture, 0, 0, 0, 0, 0, w, h);
@@ -1088,7 +1107,7 @@ public final class DUPostChain {
                 } catch (Exception e) {
                     DUTaaData.enabled = false;
                     taaHistoryValid = false;
-                    ElysiumAPI.LOGGER.warn("[Dragon Universe] Temporal resolve failed; TAA disabled "
+                    ElysiumAPI.LOGGER.warn("[Elysium's API] Temporal resolve failed; TAA disabled "
                             + "(look stack unaffected).", e);
                 }
             } else {
@@ -1163,7 +1182,7 @@ public final class DUPostChain {
         } catch (Exception e) {
             if (!warnedUnderwater) {
                 warnedUnderwater = true;
-                ElysiumAPI.LOGGER.warn("[Dragon Universe] Underwater fog pass failed; disabling it. The "
+                ElysiumAPI.LOGGER.warn("[Elysium's API] Underwater fog pass failed; disabling it. The "
                         + "water surface and the rest of the stack are unaffected.", e);
             }
             DUWaterData.underwaterFog = false;
@@ -1224,9 +1243,14 @@ public final class DUPostChain {
         return !failedSections.contains(name);
     }
 
+    /** Copy of the failed-section names, for the startup self-check summary (P2-6). */
+    public static java.util.Set<String> failedSectionNames() {
+        return java.util.Set.copyOf(failedSections);
+    }
+
     private static void sectionFail(String name, Exception e) {
         if (failedSections.add(name)) {
-            ElysiumAPI.LOGGER.warn("[Dragon Universe] {} failed; disabling that effect only "
+            ElysiumAPI.LOGGER.warn("[Elysium's API] {} failed; disabling that effect only "
                     + "(the rest of the look stack is unaffected).", name, e);
         }
     }
@@ -1234,7 +1258,7 @@ public final class DUPostChain {
     private static void failOnce(String message, Exception e) {
         if (!warnedOnce) {
             warnedOnce = true;
-            ElysiumAPI.LOGGER.warn("[Dragon Universe] {}", message, e);
+            ElysiumAPI.LOGGER.warn("[Elysium's API] {}", message, e);
         }
         setEnabled(false);
     }

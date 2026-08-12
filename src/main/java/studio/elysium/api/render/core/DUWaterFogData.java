@@ -37,7 +37,7 @@ public final class DUWaterFogData {
         ensure();
         cpu.clear();
         // Fog target = base colour blended toward the LIVE sky (same environment-attribute
-        // source the SSR/planar sky fallbacks use): daylight = bright milky column, sunset
+        // source the SSR sky fallback uses): daylight = bright milky column, sunset
         // bleeds pink into the haze, night goes dark — instead of one dark constant that
         // read as black depths.
         float fr = DUWaterData.underwaterFogColor.x;

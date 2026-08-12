@@ -75,6 +75,33 @@ public final class DUTargetViewPanel {
             drawTarget("Emissive bright-buffer (terrain emitters)", ImGuiMC.getTexture(emissive), w, h);
         }
 
+        // Velocity G-buffer (RG16F, P3-1): screen-space motion per terrain fragment; (2,2)
+        // sentinel = no coverage. Populated only while TAA is enabled.
+        GpuTextureView velocity = studio.elysium.api.render.post.DUVelocityBuffer.view();
+        if (velocity != null) {
+            drawTarget("Velocity (terrain motion vectors)", ImGuiMC.getTexture(velocity), w, h);
+        }
+
+        // P3-2 atmosphere LUTs (RGBA16F, HDR — values read dim in the inspector's LDR view).
+        // Sky-view: lat/long, horizon at the middle row, sun azimuth at the horizontal center.
+        GpuTextureView atmoSky = studio.elysium.api.render.sky.DUAtmosphereLuts.skyViewView();
+        if (atmoSky != null) {
+            drawTarget("Atmosphere sky-view LUT (per frame)", ImGuiMC.getTexture(atmoSky), w, h);
+        }
+        GpuTextureView atmoTrans = studio.elysium.api.render.sky.DUAtmosphereLuts.transmittanceView();
+        if (atmoTrans != null) {
+            drawTarget("Atmosphere transmittance LUT (static)", ImGuiMC.getTexture(atmoTrans), w, h);
+        }
+        GpuTextureView atmoMs = studio.elysium.api.render.sky.DUAtmosphereLuts.multiScatterView();
+        if (atmoMs != null) {
+            drawTarget("Atmosphere multi-scatter LUT (static)", ImGuiMC.getTexture(atmoMs), w, h);
+        }
+        // 32 depth tiles left->right; each tile = the screen's in-scatter out to that distance.
+        GpuTextureView atmoAp = studio.elysium.api.render.sky.DUAtmosphereLuts.aerialView();
+        if (atmoAp != null) {
+            drawTarget("Aerial-perspective atlas (32 depth tiles)", ImGuiMC.getTexture(atmoAp), w, h);
+        }
+
         // Geometry-normals G-buffer (RGB10_A2, N*0.5+0.5; a = coverage). Terrain (Sodium MRT) is
         // world-space at a~1.0: view-independent, so flat ground is one colour regardless of camera.
         // Entities (Phase 2 vanilla MRT) are view-space at a~0.667: their hue DOES shift as the camera
@@ -92,12 +119,6 @@ public final class DUTargetViewPanel {
         GpuTextureView waterGbuf = DUPostChain.waterGbufView();
         if (waterGbuf != null) {
             drawTarget("Water SSR G-buffer (rg=oct N, b=fresnel, a=mask)", ImGuiMC.getTexture(waterGbuf), w, h);
-        }
-
-        // Planar reflection color (half-res, mirrored camera; alpha 0 = no geometry = sky fallback).
-        GpuTextureView planar = studio.elysium.api.render.post.DUPlanarReflection.colorView();
-        if (planar != null) {
-            drawTarget("Planar reflection (mirrored camera, half-res)", ImGuiMC.getTexture(planar), w, h);
         }
 
         // Raw SSAO occlusion (grayscale): crevices/contacts dark, open flats white. Terrain only in

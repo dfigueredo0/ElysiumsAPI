@@ -61,8 +61,8 @@ public final class DUSsrData {
     /** Grazing roughness boost (uP3.x): widens the reflection cone-blur as NoV falls — the
      *  angular response that used to (incorrectly) live in the water normal perturbation. */
     public static float grazeRoughBoost = 1.5F;
-    /** Track the LIVE level sky colour for the fallback (day/night/sunset) — same source the
-     *  planar pass uses. False = the static {@code skyZenith}/{@code skyHorizon} sliders rule. */
+    /** Track the LIVE level sky colour for the fallback (day/night/sunset).
+     *  False = the static {@code skyZenith}/{@code skyHorizon} sliders rule. */
     public static boolean skyFromLevel = true;
     /** Scale on the history radius clamp (uP2.w): <1 = tighter, less ghosting on mirror-flat ice. */
     public static float ghostClamp = 1.0F;
@@ -99,9 +99,9 @@ public final class DUSsrData {
         cpu.putFloat((float) maxSteps).putFloat(maxDistance).putFloat(thickness).putFloat(stride);
         cpu.putFloat((float) refineSteps).putFloat(edgeFade).putFloat(fallbackEnabled ? 1.0F : 0.0F)
                 .putFloat(fresnelStrength);
-        // Live sky fallback: a static day-blue reads wrong under a sunset/night sky. Same
-        // environment-attribute source (and the same proportional horizon lift) the planar
-        // reflection's sky uses; the sliders remain as an override via skyFromLevel = false.
+        // Live sky fallback: a static day-blue reads wrong under a sunset/night sky.
+        // Environment-attribute source with a proportional horizon lift toward white;
+        // the sliders remain as an override via skyFromLevel = false.
         var mc = net.minecraft.client.Minecraft.getInstance();
         if (skyFromLevel && mc.level != null) {
             int sky = mc.level.environmentAttributes().getValue(

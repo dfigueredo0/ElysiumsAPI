@@ -1,6 +1,7 @@
 {
   "required": false,
   "package": "studio.elysium.api.mixin.sodium",
+  "plugin": "studio.elysium.api.mixin.sodium.SodiumMixinPlugin",
   "compatibilityLevel": "JAVA_25",
   "client": [
     "SodiumShaderLoaderMixin",

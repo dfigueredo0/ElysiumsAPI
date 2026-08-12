@@ -102,7 +102,7 @@ public final class DUPlanetApproach {
         String surface = def.surface().map(Identifier::toString).orElse("<no surface bound>");
         lastStatus = "Would transition to " + def.id() + " surface (" + surface + ")";
 
-        ElysiumAPI.LOGGER.info("[Dragon Universe] STUB onApproachPlanet: {} -> surface {} (no teleport; see docs/phaseN-planet-dimensions.md)",
+        ElysiumAPI.LOGGER.info("[Elysium's API] STUB onApproachPlanet: {} -> surface {} (no teleport; see docs/phaseN-planet-dimensions.md)",
                 def.id(), surface);
 
         Minecraft mc = Minecraft.getInstance();

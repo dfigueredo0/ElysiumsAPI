@@ -49,18 +49,6 @@ import studio.elysium.api.mixin.LevelRendererAccessor;
 public final class DUEntityShadow {
     private DUEntityShadow() {}
 
-    /** Entity map resolution — entities are sparse; half the terrain map's default is plenty. */
-    private static final int RES = 2048;
-    /**
-     * Entity light-frustum half-extent (blocks). Much tighter than the terrain coverage — at the
-     * terrain's 192-block coverage a mob spanned ~3 texels and its shadow washed out; at ±32 the
-     * map resolves ~0.03 blocks/texel. Entities beyond this cast no shadow (soft cutoff via the
-     * receiver's bounds check).
-     */
-    public static final float ENTITY_COVERAGE = 32.0F;
-
-    private static GpuTexture depthTex;
-    private static GpuTextureView depthView;
     private static GpuTexture colorTex;      // dummy color sink (entity pipelines write color)
     private static GpuTextureView colorView;
     private static ProjectionMatrixBuffer lightProjBuffer;
@@ -73,33 +61,6 @@ public final class DUEntityShadow {
     // Scratch matrices: the entity map uses the terrain light space with clip xy tightened by
     // coverage/ENTITY_COVERAGE (z untouched — depth semantics stay shared with the terrain map).
     private static final org.joml.Matrix4f entityProj = new org.joml.Matrix4f();
-    private static final org.joml.Matrix4f entityVP = new org.joml.Matrix4f();
-
-    public static GpuTextureView view() {
-        return depthView;
-    }
-
-    /** Raw map texture for the draw-time ICE_BODY bind (needs the GL id, not a view). */
-    static GpuTexture mapTexture() {
-        return depthTex;
-    }
-
-    /** The combined entity light view-projection (tightened clip), for the receiver UBO. */
-    public static org.joml.Matrix4f viewProj() {
-        return entityVP;
-    }
-
-    /** The entity map's world blocks-per-texel, for the receiver's entity-scaled bias. */
-    public static float texelWorld() {
-        return 2.0F * ENTITY_COVERAGE / RES;
-    }
-
-    public static boolean wasDrawnThisFrame() {
-        return freshThisFrame && depthView != null;
-    }
-
-    /** Set once the map was cleared this frame (either handler may be the one to do it). */
-    private static boolean mapClearedThisFrame = false;
 
     @SubscribeEvent
     public static void onAfterOpaqueFeatures(RenderLevelStageEvent.AfterOpaqueFeatures event) {
@@ -109,7 +70,6 @@ public final class DUEntityShadow {
         // live reference — submitting before the camera's translucent flush ghosted the
         // third-person player's torso. The re-flush below never calls submit, so it's safe here.
         freshThisFrame = false;
-        mapClearedThisFrame = false;
         // isEnabled (not the raw toggle): carries the failed latch AND the Iris gate — this pass
         // re-flushes entity submits with output overrides, which breaks under an Iris pipeline.
         if (!DUShadowPass.isEnabled() || !DUShadowData.entityShadows || !DUShadowPass.hasMap()) {
@@ -149,31 +109,29 @@ public final class DUEntityShadow {
         Matrix4fStack mv = RenderSystem.getModelViewStack();
         boolean pushed = false;
         try {
-            ensure();
-            if (depthView == null) {
+            // Cascades: entities flush INTO CASCADE 0 (the tight near map), depth-tested against
+            // the terrain already drawn there — merged occlusion, no separate map, no receiver
+            // max() combine, no clear (the terrain pass cleared it this frame).
+            GpuTextureView cascadeDepth = DUShadowPass.depthView(0);
+            if (cascadeDepth == null) {
+                return;
+            }
+            ensure(cascadeDepth.getWidth(0));
+            if (colorView == null) {
                 return;
             }
             LevelRendererAccessor lr = (LevelRendererAccessor) mc.levelRenderer;
             FeatureRenderDispatcher dispatcher = lr.elysiumapi$featureRenderDispatcher();
             MultiBufferSource.BufferSource buffers = lr.elysiumapi$renderBuffers().bufferSource();
 
-            if (!mapClearedThisFrame) {
-                RenderSystem.getDevice().createCommandEncoder().clearDepthTexture(depthTex, 1.0);
-                mapClearedThisFrame = true;
-            }
-            // Light space: the terrain map's proj/view (camera-relative, like the collected entity
-            // vertices) with clip xy TIGHTENED to ±ENTITY_COVERAGE — much more texel density on the
-            // entities that matter. z untouched, so depth semantics stay shared with the terrain map.
-            float k = DUShadowPass.coverageBlocks / ENTITY_COVERAGE;
-            entityProj.scaling(k, k, 1.0F).mul(DUShadowPass.lastLightProj());
-            entityVP.scaling(k, k, 1.0F).mul(DUShadowPass.lastLightViewProj());
+            entityProj.set(DUShadowPass.cascadeProj(0));
             RenderSystem.setProjectionMatrix(
                     lightProjBuffer.getBuffer(entityProj), ProjectionType.ORTHOGRAPHIC);
             mv.pushMatrix();
             pushed = true;
-            mv.set(DUShadowPass.lastLightView());
+            mv.set(DUShadowPass.cascadeView(0));
             RenderSystem.outputColorTextureOverride = colorView;
-            RenderSystem.outputDepthTextureOverride = depthView;
+            RenderSystem.outputDepthTextureOverride = cascadeDepth;
 
             var acc = (studio.elysium.api.mixin.FeatureRenderDispatcherAccessor) (Object) dispatcher;
             var renderBuffers = lr.elysiumapi$renderBuffers();
@@ -210,7 +168,7 @@ public final class DUEntityShadow {
             DUShadowData.playerShadow = false;
             if (!warnedOnce) {
                 warnedOnce = true;
-                ElysiumAPI.LOGGER.warn("[Dragon Universe] Entity shadow pass failed; entity shadows "
+                ElysiumAPI.LOGGER.warn("[Elysium's API] Entity shadow pass failed; entity shadows "
                         + "disabled (terrain shadows unaffected).", t);
             }
         } finally {
@@ -231,10 +189,8 @@ public final class DUEntityShadow {
      * — used solely on the PRIVATE player storage; re-rendering the SHARED storage's translucent
      * submits ghosted the third-person player in the main view. Skipped on purpose: particles (own
      * pass, ignores the output overrides — the "green stars" bug), vanilla blob shadows, flames,
-     * leashes, name tags, text, block features.
-     * <p>
-     * Package-private: DUPlanarReflection re-flushes the same collected nodes with mirrored matrices. */
-    static void flushForShadow(studio.elysium.api.mixin.FeatureRenderDispatcherAccessor acc,
+     * leashes, name tags, text, block features. */
+    private static void flushForShadow(studio.elysium.api.mixin.FeatureRenderDispatcherAccessor acc,
                                        net.minecraft.client.renderer.SubmitNodeStorage storage,
                                        MultiBufferSource.BufferSource buffers,
                                        net.minecraft.client.renderer.OutlineBufferSource outline,
@@ -253,34 +209,34 @@ public final class DUEntityShadow {
         }
     }
 
-    private static void ensure() {
-        if (depthTex != null) {
+    /** The color sink must MATCH cascade 0's depth size: the render pass FBO renders to the
+     *  intersection of its attachments, so a smaller color would clip the entity depth writes. */
+    private static void ensure(int size) {
+        if (colorTex != null && allocSize == size) {
             return;
         }
+        DUGpuTrash.retire(colorTex, colorView);
         var device = RenderSystem.getDevice();
-        // COPY_DST is required by clearDepthTexture's usage verification (same lesson as the
-        // ssrHistory clear incident — a missing bit throws, and the fail-soft catch then reads
-        // as "the toggle won't stay on").
-        depthTex = device.createTexture(() -> "DU entity shadow depth",
-                GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING
-                        | GpuTexture.USAGE_COPY_DST,
-                TextureFormat.DEPTH32, RES, RES, 1, 1);
-        depthView = device.createTextureView(depthTex);
         colorTex = device.createTexture(() -> "DU entity shadow color sink",
                 GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING,
-                TextureFormat.RGBA8, RES, RES, 1, 1);
+                TextureFormat.RGBA8, size, size, 1, 1);
         colorView = device.createTextureView(colorTex);
-        lightProjBuffer = new ProjectionMatrixBuffer("du entity shadow");
-        playerStorage = new net.minecraft.client.renderer.SubmitNodeStorage();
+        if (lightProjBuffer == null) {
+            lightProjBuffer = new ProjectionMatrixBuffer("du entity shadow");
+        }
+        if (playerStorage == null) {
+            playerStorage = new net.minecraft.client.renderer.SubmitNodeStorage();
+        }
+        allocSize = size;
     }
 
+    private static int allocSize = -1;
+
     public static void close() {
-        DUGpuTrash.retire(depthTex, depthView);
         DUGpuTrash.retire(colorTex, colorView);
-        depthTex = null;
-        depthView = null;
         colorTex = null;
         colorView = null;
+        allocSize = -1;
         if (lightProjBuffer != null) {
             lightProjBuffer.close();
             lightProjBuffer = null;

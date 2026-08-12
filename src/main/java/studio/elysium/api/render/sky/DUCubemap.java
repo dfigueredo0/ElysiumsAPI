@@ -68,7 +68,7 @@ public final class DUCubemap {
             TEXTURES.put(base, texture);
             return view;
         } catch (Exception e) {
-            ElysiumAPI.LOGGER.warn("[Dragon Universe] Failed to load cubemap {} (need {}_0.png .. _5.png)", base, base, e);
+            ElysiumAPI.LOGGER.warn("[Elysium's API] Failed to load cubemap {} (need {}_0.png .. _5.png)", base, base, e);
             return null;
         } finally {
             for (NativeImage img : faces) {

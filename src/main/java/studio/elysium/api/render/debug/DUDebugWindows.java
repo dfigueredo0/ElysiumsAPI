@@ -25,10 +25,10 @@ import studio.elysium.api.render.water.DUWater;
 import studio.elysium.api.render.foliage.DUFoliage;
 import studio.elysium.api.render.water.DUWaterSim;
 import studio.elysium.api.render.post.DUEmissiveBuffer;
-import studio.elysium.api.render.post.DUPlanarReflection;
 import studio.elysium.api.render.post.DUPostChain;
 import studio.elysium.api.render.post.DUShadowPass;
 import studio.elysium.api.render.core.DUShadowData;
+import studio.elysium.api.render.sky.DUAtmosphereLuts;
 import studio.elysium.api.render.sky.DUSkyLayer;
 import studio.elysium.api.render.sky.DUSkyRenderer;
 import studio.elysium.api.render.sky.DUSkybox;
@@ -159,9 +159,6 @@ public final class DUDebugWindows {
     private static final float[] matIceAlphaMin = { DUMaterialAtlas.iceAlphaMin };
     private static final float[] matIceAlphaMax = { DUMaterialAtlas.iceAlphaMax };
     private static final float[] matIceRefl = { DUMaterialAtlas.iceReflectivity };
-    private static final float[] planarOffset = { DUPlanarReflection.planeOffset };
-    private static final float[] planarDistort = { DUPlanarReflection.distort };
-    private static final float[] planarStrength = { DUPlanarReflection.strength };
     private static final float[] matIceColor = { DUMaterialAtlas.iceDeepColor[0],
             DUMaterialAtlas.iceDeepColor[1], DUMaterialAtlas.iceDeepColor[2] };
     private static final float[] folSpeed = { DUFoliage.speed };
@@ -318,7 +315,7 @@ public final class DUDebugWindows {
     private static final float[] shadowColoredWaterOpacity = { DUShadowData.coloredWaterOpacity };
     private static final int[] shadowColoredTaps = { DUShadowData.coloredFilterTaps };
     private static final float[] shadowColoredRadius = { DUShadowData.coloredFilterRadius };
-    private static final ImBoolean shadowTintRebuild = new ImBoolean(DUShadowPass.tintAllFacesRebuild);
+    private static final ImBoolean shadowTintRebuild = new ImBoolean(studio.elysium.api.render.backend.SodiumTerrainBackend.tintAllFacesRebuild);
 
     private static final float[] testColor = { 0.2F, 0.6F, 1.0F };
     private static final float[] testWidth = { 0.25F };
@@ -364,6 +361,14 @@ public final class DUDebugWindows {
     private static final float[] skyTmpFloat = { 0F };
     private static final float[] skyTmp3 = { 0F, 0F, 0F };
 
+    // P3-2 atmosphere LUT controls
+    private static final float[] atmoExposure = { DUAtmosphereLuts.exposure };
+    private static final float[] atmoMieG = { DUAtmosphereLuts.mieG };
+    private static final float[] atmoDensity = { DUAtmosphereLuts.densityScale };
+    private static final ImBoolean atmoApEnabled = new ImBoolean(DUAtmosphereLuts.apEnabled);
+    private static final float[] atmoApKmPerBlock = { DUAtmosphereLuts.apKmPerBlock };
+    private static final float[] atmoApMaxKm = { DUAtmosphereLuts.apMaxKm };
+
     private static final ImBoolean skyEnabled = new ImBoolean(DUSkyRenderer.isEnabled());
     private static final ImBoolean planetsEnabled = new ImBoolean(DUPlanetRenderer.isEnabled());
     private static final ImBoolean lockSun = new ImBoolean(DUFrameData.lockSunDir);
@@ -375,12 +380,12 @@ public final class DUDebugWindows {
     private DUDebugWindows() {}
 
     public static void render() {
-        if (ImGui.begin("Dragon Universe - Render Debug")) {
+        if (ImGui.begin("Elysium's API - Render Debug")) {
             if (studio.elysium.api.render.compat.DUIrisCompat.shaderPackActive()) {
                 ImGui.textColored(1.0f, 0.8f, 0.2f, 1.0f,
                         "Iris shaderpack active - DU look stack is standing down.");
                 ImGui.textColored(1.0f, 0.8f, 0.2f, 1.0f,
-                        "(Sky, shadows, water FX, planar, post all suspended; toggles below are inert.)");
+                        "(Sky, shadows, water FX, post all suspended; toggles below are inert.)");
                 ImGui.separator();
             }
             if (ImGui.collapsingHeader("Presets")) {
@@ -525,28 +530,6 @@ public final class DUDebugWindows {
                 }
             }
 
-            if (ImGui.collapsingHeader("Planar reflections (P1)")) {
-                ImGui.text("Mirrored-camera re-render of terrain into a half-res FBO (exact planar");
-                ImGui.text("mirror for calm water/ice; replaces SSR there once sampling lands).");
-                ImGui.text("P1 = pass only; view it in the Target Inspector.");
-                if (ImGui.checkbox("Enable planar pass", DUPlanarReflection.enabled)) {
-                    DUPlanarReflection.enabled = !DUPlanarReflection.enabled;
-                    DUPlanarReflection.resetFailed();
-                }
-                if (ImGui.sliderFloat("Plane offset (vs sea level)", planarOffset, -1.0f, 1.0f, "%.2f")) {
-                    DUPlanarReflection.planeOffset = planarOffset[0];
-                }
-                if (ImGui.sliderFloat("Wave UV distort", planarDistort, 0.0f, 0.3f, "%.3f")) {
-                    DUPlanarReflection.distort = planarDistort[0];
-                }
-                if (ImGui.sliderFloat("Reflection strength", planarStrength, 0.0f, 2.0f)) {
-                    DUPlanarReflection.strength = planarStrength[0];
-                }
-                if (ImGui.checkbox("Player in reflection (experimental)", DUPlanarReflection.playerInReflection)) {
-                    DUPlanarReflection.playerInReflection = !DUPlanarReflection.playerInReflection;
-                }
-                ImGui.text("If your camera-view torso ever ghosts, turn the player toggle off.");
-            }
 
             if (ImGui.collapsingHeader("Material atlas (Path B)")) {
                 ImGui.text("Data-driven material-class atlas (tags/light emission). Feeds the");
@@ -1269,16 +1252,8 @@ public final class DUDebugWindows {
                     DUShadowData.pcfPenumbra = shadowPcfPenumbra[0];
                 }
                 ImGui.separator();
-                ImGui.text("Distortion warp (P2-3): near-packing fisheye — reallocates map texels toward");
-                ImGui.text("the camera, so close shadows sharpen at large coverage. Auto-scales with coverage.");
-                if (ImGui.checkbox("Distortion warp", DUShadowData.warpEnabled)) {
-                    DUShadowData.warpEnabled = !DUShadowData.warpEnabled;
-                }
-                ImGui.text(String.format("effective bias = %.3f  vsh inject: %s",
-                        DUShadowData.runtimeWarpBias, DUShadowData.warpShaderReady ? "ready" : "not ready"));
-                ImGui.separator();
                 ImGui.text("Entity shadows (P2-4): re-flush the frame's collected entity/BE nodes");
-                ImGui.text("sun's-eye into an own unwarped map. One extra entity draw per frame.");
+                ImGui.text("sun's-eye into cascade 0. One extra entity draw per frame.");
                 if (ImGui.checkbox("Entity shadows", DUShadowData.entityShadows)) {
                     DUShadowData.entityShadows = !DUShadowData.entityShadows;
                 }
@@ -1295,7 +1270,7 @@ public final class DUDebugWindows {
                     }
                 }
                 if (ImGui.checkbox("Tint: all-faces batch rebuild (tier 2)", shadowTintRebuild)) {
-                    DUShadowPass.tintAllFacesRebuild = shadowTintRebuild.get();
+                    studio.elysium.api.render.backend.SodiumTerrainBackend.tintAllFacesRebuild = shadowTintRebuild.get();
                 }
                 ImGui.text("(off = reuse camera batches: partial corner tint, for A/B bisecting)");
                 if (ImGui.checkbox("Water casts colored shadows", shadowColoredWater)) {
@@ -1466,6 +1441,38 @@ public final class DUDebugWindows {
                     DUBeams.clear();
                 }
                 ImGui.text("Active beams: " + DUBeams.count());
+            }
+
+            if (ImGui.collapsingHeader("Atmosphere LUTs (P3-2)")) {
+                ImGui.text("Physically based sky (Hillaire 2020): Rayleigh + Mie + ozone, infinite");
+                ImGui.text("multiple scattering. Drawn by the skybox's Atmosphere layer (enable a");
+                ImGui.text("skybox preset with one below). LUTs visible in the Target Inspector.");
+                if (ImGui.sliderFloat("Sky exposure", atmoExposure, 1.0f, 100.0f)) {
+                    DUAtmosphereLuts.exposure = atmoExposure[0];   // per-frame UBO — no rebuild
+                }
+                if (ImGui.sliderFloat("Mie phase g", atmoMieG, 0.0f, 0.95f)) {
+                    DUAtmosphereLuts.mieG = atmoMieG[0];           // sky-view only — no rebuild
+                }
+                if (ImGui.sliderFloat("Density scale", atmoDensity, 0.0f, 4.0f)) {
+                    DUAtmosphereLuts.densityScale = atmoDensity[0];
+                    DUAtmosphereLuts.markDirty();                  // static LUTs depend on this
+                }
+                if (ImGui.button("Rebuild static LUTs")) {
+                    DUAtmosphereLuts.markDirty();
+                }
+                ImGui.separator();
+                ImGui.text("Aerial perspective (slice 2): terrain in-scatter/extinction from the");
+                ImGui.text("AP atlas, before the artistic fog. km/block is deliberately ~10x real");
+                ImGui.text("scale - true MC distances show no haze in a clear atmosphere.");
+                if (ImGui.checkbox("Aerial perspective", atmoApEnabled)) {
+                    DUAtmosphereLuts.apEnabled = atmoApEnabled.get();
+                }
+                if (ImGui.sliderFloat("AP km per block", atmoApKmPerBlock, 0.0f, 0.05f, "%.3f")) {
+                    DUAtmosphereLuts.apKmPerBlock = atmoApKmPerBlock[0];
+                }
+                if (ImGui.sliderFloat("AP max distance (km)", atmoApMaxKm, 1.0f, 32.0f)) {
+                    DUAtmosphereLuts.apMaxKm = atmoApMaxKm[0];
+                }
             }
 
             if (ImGui.collapsingHeader("Skybox")) {

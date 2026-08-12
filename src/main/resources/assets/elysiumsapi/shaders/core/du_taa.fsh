@@ -1,9 +1,11 @@
 #version 330
 
-// ElysiumAPI — temporal resolve (P2-2): camera-only reprojection + variance-clipped history
-// blend. Reprojects each pixel into last frame's screen UV via depth + the previous
-// view-projection, resamples the history there (Catmull-Rom), clips it against the current
-// 3x3 neighborhood's variance box in YCoCg, and blends with luminance-weighted feedback.
+// ElysiumAPI — temporal resolve (P2-2, motion vectors P3-1): reprojection + variance-clipped
+// history blend. Reprojects each pixel into last frame's screen UV — via the terrain velocity
+// buffer where it has coverage (captures wave/sway animation, not just camera motion), else via
+// depth + the previous view-projection — resamples the history there (Catmull-Rom), clips it
+// against the current 3x3 neighborhood's variance box in YCoCg, and blends with
+// luminance-weighted feedback.
 // Converges SSR boil / PCF & IGN noise across frames; sub-pixel jitter is applied at the
 // projection source (CameraJitterMixin).
 //
@@ -16,6 +18,8 @@ uniform sampler2D InSampler;       // current frame (pre-resolve copy of the mai
 uniform sampler2D HistorySampler;  // last frame's resolved output
 uniform sampler2D DepthSampler;    // main depth
 uniform sampler2D WaterMaskSampler; // water SSR G-buffer (a > 0 = water surface); dummy when unused
+uniform sampler2D VelocitySampler; // terrain motion vectors (P3-1): rg = curUV - prevUV, cleared
+                                   // to the (2,2) no-coverage sentinel; dummy when unused
 
 layout(std140) uniform DUView {    // prefix of the 3-mat4 DUView UBO (valid std140)
     mat4 uInvProj;
@@ -24,7 +28,8 @@ layout(std140) uniform DUView {    // prefix of the 3-mat4 DUView UBO (valid std
 
 layout(std140) uniform DUTaa {
     mat4 uPrevViewProj;            // previous frame's projection * viewRotation (camera-relative)
-    vec4 uCamDelta;                // xyz = current camera world pos - previous (w unused)
+    vec4 uCamDelta;                // xyz = current camera world pos - previous; w = velocity
+                                   // buffer usable this frame (1/0)
     vec4 uParams;                  // (blendFactor, clipGamma, historyValid, waterDamp)
 };
 
@@ -92,24 +97,36 @@ void main() {
         return;                    // no valid history yet (first frame / resize / just enabled)
     }
 
-    // Reproject: depth -> view space -> camera-relative world -> previous frame's clip space.
-    // 26.1 projects with ZERO_TO_ONE clip z (Vulkan-style), so NDC z IS the sampled depth — no
-    // *2-1 remap (the GL-convention remap collapses reconstructed positions toward the camera at
-    // range; same root cause as the distant-shadow fix in du_shadow_apply).
     float depth = texture(DepthSampler, texCoord).r;
-    vec4 ndc = vec4(texCoord * 2.0 - 1.0, depth, 1.0);
-    vec4 vp = uInvProj * ndc;
-    vec3 viewPos = vp.xyz / vp.w;
-    vec3 camRel = mat3(uInvView) * viewPos;
-    // Sky (depth == 1): infinitely far, rotation-only — adding the camera delta would smear it.
-    if (depth < 1.0) {
-        camRel += uCamDelta.xyz;
+
+    // P3-1 motion vectors: terrain fragments carry their ACTUAL motion (camera + wave/sway
+    // animation) as curUV - prevUV, already jitter-corrected by the producer. The (2,2) clear
+    // sentinel (impossible UV delta) marks no-coverage — sky, entities, discards — which falls
+    // back to the camera-only depth reprojection below.
+    vec2 vel = uCamDelta.w > 0.5 ? texture(VelocitySampler, texCoord).rg : vec2(2.0);
+    bool hasVel = vel.x < 1.5;
+    vec2 prevUV;
+    if (hasVel) {
+        prevUV = texCoord - vel;
+    } else {
+        // Reproject: depth -> view space -> camera-relative world -> previous frame's clip space.
+        // 26.1 projects with ZERO_TO_ONE clip z (Vulkan-style), so NDC z IS the sampled depth — no
+        // *2-1 remap (the GL-convention remap collapses reconstructed positions toward the camera
+        // at range; same root cause as the distant-shadow fix in du_shadow_apply).
+        vec4 ndc = vec4(texCoord * 2.0 - 1.0, depth, 1.0);
+        vec4 vp = uInvProj * ndc;
+        vec3 viewPos = vp.xyz / vp.w;
+        vec3 camRel = mat3(uInvView) * viewPos;
+        // Sky (depth == 1): infinitely far, rotation-only — adding the camera delta would smear it.
+        if (depth < 1.0) {
+            camRel += uCamDelta.xyz;
+        }
+        vec4 clip = uPrevViewProj * vec4(camRel, 1.0);
+        if (clip.w <= 0.0) {
+            return;                // was behind the previous camera
+        }
+        prevUV = (clip.xy / clip.w) * 0.5 + 0.5;
     }
-    vec4 clip = uPrevViewProj * vec4(camRel, 1.0);
-    if (clip.w <= 0.0) {
-        return;                    // was behind the previous camera
-    }
-    vec2 prevUV = (clip.xy / clip.w) * 0.5 + 0.5;
     if (any(lessThan(prevUV, vec2(0.0))) || any(greaterThan(prevUV, vec2(1.0)))) {
         return;                    // off-screen last frame: no history to blend
     }
@@ -156,10 +173,12 @@ void main() {
         blend = min(blend + 0.25, 0.95);
     }
 
-    // Water is animated with no motion vectors: full history low-passes the wave animation into a
-    // cloudy smear at a still camera. Damp the blend where the water G-buffer mask says water.
-    // uParams.w is forced to 1.0 (no-op) when the mask buffer is stale or absent.
-    if (texture(WaterMaskSampler, texCoord).a > 0.0) {
+    // Water damp — FALLBACK ONLY. With a motion vector the history follows the wave, so full
+    // accumulation is correct (shading change from the animated normal is bounded by the variance
+    // clip). Without one, full history low-passes the wave animation into a cloudy smear at a
+    // still camera, so damp the blend where the water G-buffer mask says water. uParams.w is
+    // forced to 1.0 (no-op) when the mask buffer is stale or absent.
+    if (!hasVel && texture(WaterMaskSampler, texCoord).a > 0.0) {
         blend *= uParams.w;
     }
 

@@ -1,8 +1,12 @@
 #version 330
 
-// Dragon Universe — Phase 5D atmosphere sky layer (alpha-blended).
-// A horizon→zenith gradient tinted by the layer color, with a sun glow keyed off uSunDir.
-// Coverage fades below the horizon so terrain/void still shows.
+// ElysiumAPI P3-2 atmosphere sky layer (alpha-blended): samples the per-frame sky-view LUT
+// (physically based Rayleigh + Mie + ozone with infinite multiple scattering — see
+// du_atmo_skyview.fsh) instead of the old two-stop gradient + pow(sd, 64) fake glow. The layer's
+// rgb color is intentionally IGNORED now — the sky's color comes from the atmosphere itself;
+// only the layer's opacity survives as the compositing control. Sun disc lives in du_sky_sun.
+
+#moj_import <elysiumsapi:du_atmosphere.glsl>
 
 layout(std140) uniform DUSkyView {
     mat4 uInvViewProj;  // inverse(projection * rotation-only modelview)
@@ -15,6 +19,8 @@ layout(std140) uniform DUSkyLayer {
     vec4 uParams;   // x=opacity
 };
 
+uniform sampler2D SkyViewSampler;
+
 in vec2 texCoord;
 out vec4 fragColor;
 
@@ -26,20 +32,17 @@ vec3 rayDir() {
 
 void main() {
     vec3 d = rayDir();
-    float elev = clamp(d.y, -1.0, 1.0);
-    float up = max(elev, 0.0);
+    vec3 sun = normalize(uSunDir.xyz);
 
-    vec3 horizonCol = uColor.rgb * 1.25;
-    vec3 zenithCol = uColor.rgb * 0.45;
-    vec3 sky = mix(horizonCol, zenithCol, pow(up, 0.5));
+    // Ray direction -> sky-view LUT uv: elevation via the latitude warp, azimuth relative to the
+    // sun's azimuth (the LUT's frame). Degenerate sun-at-zenith azimuth is fine: the LUT is then
+    // azimuth-uniform.
+    float l = asin(clamp(d.y, -1.0, 1.0));
+    float phi = atan(d.z, d.x) - atan(sun.z, sun.x);
+    vec2 uv = vec2(fract(phi / (2.0 * DU_PI) + 0.5), du_skyViewV(l));
 
-    float sd = max(dot(d, normalize(uSunDir.xyz)), 0.0);
-    vec3 glow = vec3(1.0, 0.85, 0.6) * pow(sd, 64.0) * 1.5;
-    glow += uColor.rgb * pow(sd, 4.0) * 0.3;
-
-    vec3 col = sky + glow;
-    // Full-sphere coverage: terrain draws over our sky via depth anyway, and fading below the
-    // horizon would expose the vanilla sky in the void (the "top-half only" bug). Below the
-    // horizon the gradient holds the horizon color (max(elev,0)), which is correct for space.
+    vec3 col = texture(SkyViewSampler, uv).rgb * uAtmoSun.w;
+    // Full-sphere coverage (terrain overdraws via depth; below-horizon rays march to the ground
+    // point and carry its aerial perspective, which reads correctly in the void).
     fragColor = vec4(col, uParams.x);
 }

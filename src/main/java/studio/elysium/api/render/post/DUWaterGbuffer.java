@@ -169,7 +169,7 @@ public final class DUWaterGbuffer {
         } catch (Throwable t) {
             if (!warnedOnce) {
                 warnedOnce = true;
-                ElysiumAPI.LOGGER.warn("[Dragon Universe] Water SSR G-buffer alloc failed; SSR disabled "
+                ElysiumAPI.LOGGER.warn("[Elysium's API] Water SSR G-buffer alloc failed; SSR disabled "
                         + "(scene unaffected).", t);
             }
             close();

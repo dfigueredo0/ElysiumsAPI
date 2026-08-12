@@ -9,6 +9,7 @@ import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
 import net.neoforged.neoforge.client.gui.ConfigurationScreen;
 import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
 import studio.elysium.api.planet.PlanetRegistry;
+import studio.elysium.api.render.backend.TerrainBackends;
 import studio.elysium.api.render.core.DUPresets;
 import studio.elysium.api.render.debug.DUImGui;
 import studio.elysium.api.render.post.DUPostChain;
@@ -34,6 +35,8 @@ public class ElysiumAPIClient {
                 ElysiumAPI.LOGGER.warn("Default preset load failed ({}); using compiled-in values.", err);
             }
             DUPostChain.setEnabled(true);
+            // Which terrain renderer carries the injected feature GLSL / MRT / re-invoke.
+            TerrainBackends.select();
             // Bodies come from config/elysiumapi/planets/*.json; the ImGui editor's "Reload" button
             // is not a load path, it is a re-load path.
             PlanetRegistry.loadAll();

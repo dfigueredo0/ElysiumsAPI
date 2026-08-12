@@ -77,6 +77,22 @@ public final class DUPostPipelines {
     private static final BlendFunction ALPHA =
             new BlendFunction(SourceFactor.SRC_ALPHA, DestFactor.ONE_MINUS_SRC_ALPHA, SourceFactor.ZERO, DestFactor.ONE);
 
+    /** P3-2 aerial perspective composite: dst * meanT + inScatter (T rides src alpha). */
+    private static final BlendFunction AP_BLEND =
+            new BlendFunction(SourceFactor.ONE, DestFactor.SRC_ALPHA, SourceFactor.ZERO, DestFactor.ONE);
+
+    public static final RenderPipeline ATMO_AERIAL_APPLY = RenderPipeline.builder(RenderPipelines.POST_PROCESSING_SNIPPET)
+            .withLocation(du("pipeline/du_post_atmo_aerial_apply"))
+            .withVertexShader(Identifier.withDefaultNamespace("core/screenquad"))
+            .withFragmentShader(du("core/du_atmo_aerial_apply"))
+            .withColorTargetState(new ColorTargetState(AP_BLEND))
+            .withDepthStencilState(NO_DEPTH)
+            .withSampler("DepthSampler")
+            .withSampler("ApSampler")
+            .withUniform("DUView", UniformType.UNIFORM_BUFFER)
+            .withUniform("DUAtmo", UniformType.UNIFORM_BUFFER)
+            .build();
+
     /** P2 atmospheric fog: analytic height+distance fog + border fog, alpha-blended onto the scene. */
     public static final RenderPipeline FOG = RenderPipeline.builder(RenderPipelines.POST_PROCESSING_SNIPPET)
             .withLocation(du("pipeline/du_post_fog"))
@@ -148,6 +164,7 @@ public final class DUPostPipelines {
             .withSampler("HistorySampler")
             .withSampler("DepthSampler")
             .withSampler("WaterMaskSampler")
+            .withSampler("VelocitySampler")
             .withUniform("DUView", UniformType.UNIFORM_BUFFER)
             .withUniform("DUTaa", UniformType.UNIFORM_BUFFER)
             .build();
@@ -211,10 +228,11 @@ public final class DUPostPipelines {
     public static final RenderPipeline SHADOW_APPLY = postMultiply("du_post_shadow_apply", "du_shadow_apply")
             .withSampler("DepthSampler")
             .withSampler("NormalSampler")
-            .withSampler("ShadowSampler")
+            .withSampler("Shadow0Sampler")
+            .withSampler("Shadow1Sampler")
+            .withSampler("Shadow2Sampler")
             .withSampler("ColoredDepthSampler")
             .withSampler("ColoredTintSampler")
-            .withSampler("EntityShadowSampler")
             .withSampler("OpaqueDepthSampler")
             .withSampler("CausticSampler")
             .withUniform("DUShadow", UniformType.UNIFORM_BUFFER)
@@ -330,6 +348,7 @@ public final class DUPostPipelines {
     @SubscribeEvent
     public static void onRegisterPipelines(RegisterRenderPipelinesEvent event) {
         event.registerPipeline(FOG);
+        event.registerPipeline(ATMO_AERIAL_APPLY);
         event.registerPipeline(CLOUDS);
         event.registerPipeline(CLOUDS_DENOISE);
         event.registerPipeline(CLOUDS_COMPOSITE);

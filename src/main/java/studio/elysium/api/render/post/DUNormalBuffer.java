@@ -91,7 +91,7 @@ public final class DUNormalBuffer {
     public static void markShaderFailed(String detail) {
         if (!shaderFailed) {
             shaderFailed = true;
-            ElysiumAPI.LOGGER.warn("[Dragon Universe] Sodium terrain shader shape not recognized ({}); "
+            ElysiumAPI.LOGGER.warn("[Elysium's API] Sodium terrain shader shape not recognized ({}); "
                     + "geometry normals disabled (rim/SSAO will see no terrain normals). Look stack otherwise "
                     + "unaffected.", detail);
         }

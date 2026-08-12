@@ -14,11 +14,13 @@ import java.nio.ByteBuffer;
  * std140 UBO for the Stage-B shadow receiver ({@code du_shadow_apply}). Holds the light view-projection
  * the map was drawn with plus <b>bob-inclusive</b> inverse camera matrices and the receiver tunables.
  *
- * <p>Layout (288 bytes): {@code mat4 lightVP} · {@code mat4 invProjBob} · {@code mat4 invViewBob} ·
- * {@code vec4 bias} (depthBias, normalOffset, slopeBias, strength) · {@code vec4 sun} (sunDir.xyz,
- * horizonFade) · {@code vec4 tint} (rgb, texelWorld) · {@code vec4 pcf} (radiusTexels, tapCount, penumbra,
- * temporalIgnOffset) · {@code vec4 colored} (Stage D: strength, filterTaps, filterRadius, enabled) ·
- * {@code vec4 warp} (P2-3 distortion bias, pad, pad, pad).</p>
+ * <p>Layout (448 bytes): {@code mat4 cascadeVP[3]} (0/64/128) · {@code mat4 invProjBob} (192) ·
+ * {@code mat4 invViewBob} (256) · {@code vec4 bias} (320: depthBias, normalOffset, slopeBias,
+ * strength) · {@code vec4 sun} (336: sunDir.xyz, horizonFade) · {@code vec4 tint} (352: rgb, free) ·
+ * {@code vec4 pcf} (368: radiusTexels, tapCount, penumbra, temporalIgnOffset) · {@code vec4 colored}
+ * (384: strength, filterTaps, filterRadius, enabled) · {@code vec4 cascadeTexel} (400: per-cascade
+ * world blocks-per-texel, w = depth range in world blocks) · {@code vec4 debug} (416) ·
+ * {@code vec4 caustic} (432).</p>
  *
  * <p><b>Why bob-inclusive inverses (not the shared {@code DUViewData}):</b> the look stack captures
  * bob-<i>less</i> camera matrices (fine for SSAO/rim), but the depth buffer has view-bob baked in, and
@@ -28,7 +30,7 @@ import java.nio.ByteBuffer;
  * + sun come from {@code DUShadowPass} (the exact values it drew the map with).</p>
  */
 public final class DUShadowData {
-    public static final int STD140_SIZE = 384;
+    public static final int STD140_SIZE = 448;
 
     /** Caustic modulation of sun through water onto submerged receivers (0 = off). */
     public static float causticStrength = 0.6F;
@@ -85,34 +87,15 @@ public final class DUShadowData {
     /** Opacity (tint alpha) written for water occluders — how strongly water tints its shadow. */
     public static float coloredWaterOpacity = 0.5F;
 
-    // P2-3 shadow distortion warp (near-packing "fisheye"): reallocates map resolution toward the
-    // camera. Technique originating in Complementary Shaders, adapted via the MIT-licensed mellow
-    // shaderpack's lib/shadow_distort.glsl (see NOTICE); bias = 1 - 25.6/halfCoverage, applied
-    // per-vertex in the producer (Sodium vsh inject) and identically in the receiver unwarp.
-    public static boolean warpEnabled = true;
-    /** This frame's effective bias — 0 unless enabled AND the vsh warp inject compiled. Set by DUShadowPass. */
-    public static float runtimeWarpBias = 0.0F;
-    /** Flipped by the loader mixin when the gl_Position warp landed in the terrain vsh. */
-    public static volatile boolean warpShaderReady = false;
-
-    public static void markWarpReady() {
-        warpShaderReady = true;
-    }
-
-    // P2-4: entities/block-entities in the shadow map — a second sun's-eye flush of the frame's
-    // collected entity submit nodes into an own UNWARPED depth map (vanilla entity pipelines can't
-    // apply the P2-3 warp), sampled alongside the warped terrain map. Cost-gated, default OFF.
+    // P2-4: entities/block-entities in the shadow map — a sun's-eye flush of the frame's collected
+    // entity submit nodes into CASCADE 0 (the tight near map), depth-tested against the terrain
+    // already there. The old separate unwarped 2048² map existed only because the warp was a
+    // Sodium-terrain-shader injection vanilla entity pipelines couldn't receive; cascades have no
+    // warp, so entities share the maps and the receiver's max() combine is gone.
     public static boolean entityShadows = false;
     /** Separate cheap toggle: only the local player casts (own extract+submit — the camera entity is
      *  excluded from vanilla extraction in first person). Works with entityShadows off. */
     public static boolean playerShadow = false;
-    /** Per-frame gate (entity map actually drawn this frame), set by DUPostChain before upload. */
-    public static boolean entityRuntime = false;
-    /** The entity map's combined light view-projection (tightened clip), set by DUPostChain from
-     *  {@code DUEntityShadow.viewProj()} before upload. */
-    public static final Matrix4f entityVP = new Matrix4f();
-    /** The entity map's world blocks-per-texel (for the entity-scaled receiver bias). */
-    public static float entityTexelWorld = 0.0F;
     /** Colored-shadow tint amount (0 = none). Kept low by default — the underwater fog already owns most
      *  of the water color, so this is a subtle additive, not a co-equal tint. */
     public static float coloredStrength = 0.5F;
@@ -157,21 +140,24 @@ public final class DUShadowData {
                 STD140_SIZE);
     }
 
-    /** Upload with the EXACT light VP + sun the map was drawn with this frame (from DUShadowPass).
-     *  {@code texelWorld} = the shadow map's world blocks-per-texel (2·coverage/resolution), so the receiver
-     *  can size its normal-offset bias to the texel — range-independent acne control. */
-    public static void upload(Matrix4f lightVP, Vector3f sunDir, float texelWorld) {
+    /** Upload with the EXACT per-cascade light VPs + sun the maps were drawn with this frame (from
+     *  DUShadowPass). {@code texelWorlds[i]} = cascade i's world blocks-per-texel
+     *  (2·extent_i/resolution), so the receiver sizes its normal-offset bias to the SELECTED
+     *  cascade's texel — range-independent acne control at every distance band. */
+    public static void upload(Matrix4f[] cascadeVPs, Vector3f sunDir, float[] texelWorlds) {
         ensure();
         // Fade shadows out as the sun nears/drops below the horizon (no direct sun => no cast shadows).
         float horizonFade = Math.clamp((sunDir.y - 0.05F) / 0.15F, 0.0F, 1.0F);
         cpu.clear();
-        lightVP.get(0, cpu);            // column-major mat4 at the given byte offset (does not move position)
-        invProjBob.get(64, cpu);
-        invViewBob.get(128, cpu);
-        cpu.position(192);
+        cascadeVPs[0].get(0, cpu);      // column-major mat4 at the given byte offset (does not move position)
+        cascadeVPs[1].get(64, cpu);
+        cascadeVPs[2].get(128, cpu);
+        invProjBob.get(192, cpu);
+        invViewBob.get(256, cpu);
+        cpu.position(320);
         cpu.putFloat(depthBias).putFloat(normalOffset).putFloat(slopeBias).putFloat(strength);
         cpu.putFloat(sunDir.x).putFloat(sunDir.y).putFloat(sunDir.z).putFloat(horizonFade);
-        cpu.putFloat(tint.x).putFloat(tint.y).putFloat(tint.z).putFloat(texelWorld);
+        cpu.putFloat(tint.x).putFloat(tint.y).putFloat(tint.z).putFloat(0.0F);
         // uPcf.w: temporal IGN rotation offset (P2-2 Stage C) — 0 (static dither, the pre-TAA
         // behavior) unless the TAA resolve is on to converge the per-frame rotation.
         cpu.putFloat(pcfRadius).putFloat(Math.max(1, pcfTaps)).putFloat(pcfPenumbra)
@@ -179,14 +165,12 @@ public final class DUShadowData {
         // uColored: colored-shadow strength, colored PCF taps, colored PCF radius (texels), master enable.
         cpu.putFloat(coloredStrength).putFloat(Math.max(1, coloredFilterTaps))
                 .putFloat(coloredFilterRadius).putFloat(coloredRuntime ? 1.0F : 0.0F);
-        // uWarp.w: full light depth range in world blocks — receiver margins are authored in blocks
-        // and divided by this (normalized constants broke as coverage scaled with render distance).
-        cpu.putFloat(runtimeWarpBias).putFloat(entityRuntime ? 1.0F : 0.0F)
-                .putFloat(entityTexelWorld)
+        // uCascadeTexel: per-cascade blocks-per-texel; w = full light depth range in world blocks —
+        // receiver margins are authored in blocks and divided by this (normalized constants broke
+        // as coverage scaled with render distance).
+        cpu.putFloat(texelWorlds[0]).putFloat(texelWorlds[1]).putFloat(texelWorlds[2])
                 .putFloat(Math.max(32.0F,
                         studio.elysium.api.render.post.DUShadowPass.lastDepthRange));
-        entityVP.get(288, cpu);   // absolute write, column-major (does not move position)
-        cpu.position(352);
         // uDebug: x = water-shadow probe on, y = camera-relative sea level (waveline guard band)
         float seaRel = 0.0F;
         net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();

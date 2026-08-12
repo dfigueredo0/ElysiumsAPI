@@ -101,7 +101,7 @@ public final class DUEmissiveBuffer {
     public static void markShaderFailed(String detail) {
         if (!shaderFailed) {
             shaderFailed = true;
-            ElysiumAPI.LOGGER.warn("[Dragon Universe] Emissive bright-buffer inject failed ({}); "
+            ElysiumAPI.LOGGER.warn("[Elysium's API] Emissive bright-buffer inject failed ({}); "
                     + "terrain emissive bloom disabled (look stack otherwise unaffected).", detail);
         }
     }
@@ -182,7 +182,7 @@ public final class DUEmissiveBuffer {
         } catch (Throwable t) {
             if (!warnedOnce) {
                 warnedOnce = true;
-                ElysiumAPI.LOGGER.warn("[Dragon Universe] Emissive bright-buffer alloc failed; terrain "
+                ElysiumAPI.LOGGER.warn("[Elysium's API] Emissive bright-buffer alloc failed; terrain "
                         + "emissive bloom disabled (scene unaffected).", t);
             }
             close();

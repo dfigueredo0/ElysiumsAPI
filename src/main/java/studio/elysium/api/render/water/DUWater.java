@@ -75,14 +75,20 @@ public final class DUWater {
 
     private static final int USAGE = GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING;
 
-    /** Texture unit our opaque-depth copy is bound to on Sodium's program (well clear of its samplers). */
-    private static final int DEPTH_UNIT = 6;
-    /** Texture unit the Stage 3 ripple-sim field is bound to on Sodium's program. */
-    private static final int RIPPLE_UNIT = 7;
-    /** Texture unit the baked noise pack (detail-normal RG source) is bound to on Sodium's program. */
-    private static final int PACK_UNIT = 8;
-    /** Texture unit the opaque-color snapshot (refraction source) is bound to on Sodium's program. */
-    private static final int COLOR_UNIT = 9;
+    // DU raw-GL unit block: 12-14 shadow maps, 15 foliage mask, 16-19 water, 20 material atlas,
+    // 21 sun map. All OUTSIDE GlStateManager's tracked range (0-11) and bound with raw GL — a
+    // cached bind on a tracked unit silently no-ops once anything raw-binds that unit behind the
+    // cache (the 2026-08-11 foliage-sway bug; the old water COLOR_UNIT=9 also collided outright
+    // with the material atlas → the atlas-on/off water-transparency bug). GL 3.3 guarantees
+    // MAX_COMBINED_TEXTURE_IMAGE_UNITS >= 48, so units 16+ are safe targets.
+    /** Texture unit our opaque-depth copy is bound to on the terrain program. */
+    private static final int DEPTH_UNIT = 16;
+    /** Texture unit the Stage 3 ripple-sim field is bound to on the terrain program. */
+    private static final int RIPPLE_UNIT = 17;
+    /** Texture unit the baked noise pack (detail-normal RG source) is bound to on the terrain program. */
+    private static final int PACK_UNIT = 18;
+    /** Texture unit the opaque-color snapshot (refraction source) is bound to on the terrain program. */
+    private static final int COLOR_UNIT = 19;
 
     /** Last noise-pack GL id we forced REPEAT/LINEAR params on (texture reload recreates the texture). */
     private static int packParamsId;
@@ -96,6 +102,11 @@ public final class DUWater {
     private static final float[] normalToView = new float[9];
     private static final Vector3f sunVS = new Vector3f();
     private static float time;
+
+    /** The wave clock bound as {@code du_Time} this frame (P3-1 velocity stashes it as "previous"). */
+    public static float currentWaveTime() {
+        return time;
+    }
     private static boolean matricesReady = false;
 
     /** Set true once {@link #captureOpaqueDepth()} succeeds this frame; reset each frame at AfterSky. */
@@ -132,7 +143,7 @@ public final class DUWater {
     public static void markFailed(String detail) {
         if (!failed) {
             failed = true;
-            ElysiumAPI.LOGGER.warn("[Dragon Universe] Water material disabled ({}); Sodium terrain and the "
+            ElysiumAPI.LOGGER.warn("[Elysium's API] Water material disabled ({}); Sodium terrain and the "
                     + "look stack are unaffected.", detail);
         }
     }
@@ -218,8 +229,10 @@ public final class DUWater {
             float len = Math.max(DUWaterData.waveLength * WAVE_LEN_SCALE[i], 0.001F);
             float amp = DUWaterData.waveAmplitude * WAVE_AMP_SCALE[i];
             float w = (float) (2.0 * Math.PI) / len;
-            // Deep-water dispersion + per-octave phase: KEEP IN SYNC with the vsh du_gerstner
-            // and fsh du_waveNrm (g = 0.0245 blocks/tick^2, phases 0 / 1.7 / 3.9 / 5.3).
+            // Deep-water dispersion + per-octave phase: KEEP IN SYNC with the single GLSL
+            // bank, TerrainFeatureGlsl.WAVE_BANK (g = 0.0245 blocks/tick^2, phases
+            // 0 / 1.7 / 3.9 / 5.3). P3-1 factored the old vsh/fsh copies into that one site;
+            // this CPU height mirror is the only other evaluation.
             float phi = DUWaterData.waveSpeed * (float) Math.sqrt(WAVE_G * w);
             float ph = (float) (w * (WAVE_DIRS[i][0] * x + WAVE_DIRS[i][1] * z)) + phi * time
                     + WAVE_PHASE[i];
@@ -401,13 +414,23 @@ public final class DUWater {
         // Always bind the depth sampler to its unit + set both gates, even when off (so the gates reliably
         // turn their branches off rather than leaving them reading a stale binding).
         if (depthCopyGlId != 0) {
-            GlStateManager._activeTexture(GL_TEXTURE0 + DEPTH_UNIT);
-            GlStateManager._bindTexture(depthCopyGlId);
-            GlStateManager._activeTexture(GL_TEXTURE0);
+            // RAW GL on the untracked units (see the unit-block note above the constants).
+            org.lwjgl.opengl.GL13C.glActiveTexture(GL_TEXTURE0 + DEPTH_UNIT);
+            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, depthCopyGlId);
+            org.lwjgl.opengl.GL13C.glActiveTexture(GL_TEXTURE0);
+            GL33C.glBindSampler(DEPTH_UNIT, 0);
         }
         u1i(prog, "du_OpaqueDepth", DEPTH_UNIT);
         u1f(prog, "du_WaterEnabled", matEff ? 1.0F : 0.0F);
         u1f(prog, "du_WaveEnabled", waveEff ? 1.0F : 0.0F);
+        // Camera-relative water-surface height (sea level - 0.11 block-top drop): the ice branch's
+        // wave-band contrast fade measures distance from this plane. Bound in the always-run section —
+        // ice shades even when the water sprites/depth snapshot are unavailable.
+        Minecraft duMc = Minecraft.getInstance();
+        if (duMc.level != null) {
+            u1f(prog, "du_SeaRel", (float) (duMc.level.getSeaLevel() - 0.11
+                    - duMc.gameRenderer.getMainCamera().position().y));
+        }
         if (!ready) {
             return;
         }
@@ -430,9 +453,10 @@ public final class DUWater {
         // samples it for surface displacement, which must not depend on the depth snapshot.
         int rippleGl = DUWaterSim.fieldGlId();
         if (rippleGl != 0) {
-            GlStateManager._activeTexture(GL_TEXTURE0 + RIPPLE_UNIT);
-            GlStateManager._bindTexture(rippleGl);
-            GlStateManager._activeTexture(GL_TEXTURE0);
+            org.lwjgl.opengl.GL13C.glActiveTexture(GL_TEXTURE0 + RIPPLE_UNIT);
+            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, rippleGl);
+            org.lwjgl.opengl.GL13C.glActiveTexture(GL_TEXTURE0);
+            GL33C.glBindSampler(RIPPLE_UNIT, 0);
         }
         u1i(prog, "du_RippleField", RIPPLE_UNIT);
         u1f(prog, "du_RippleEnabled", (DUWaterData.rippleEnabled && rippleGl != 0) ? 1.0F : 0.0F);
@@ -451,14 +475,14 @@ public final class DUWater {
         // texture, so a cached id would go stale.
         int packGl = noisePackGlId();
         if (packGl != 0) {
-            GlStateManager._activeTexture(GL_TEXTURE0 + PACK_UNIT);
-            GlStateManager._bindTexture(packGl);
+            org.lwjgl.opengl.GL13C.glActiveTexture(GL_TEXTURE0 + PACK_UNIT);
+            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, packGl);
             // 26.1 render passes bind GpuSampler OBJECTS per unit and never unbind them; a stale
             // CLAMP sampler on this unit overrides our texture params, and with world-space uv >> 1
             // every tap then clamps to one edge texel — constant normal, flat glossy water. Sampler
             // 0 = texture-object params (REPEAT/LINEAR, forced in noisePackGlId) rule again.
             GL33C.glBindSampler(PACK_UNIT, 0);
-            GlStateManager._activeTexture(GL_TEXTURE0);
+            org.lwjgl.opengl.GL13C.glActiveTexture(GL_TEXTURE0);
         }
         u1i(prog, "du_NoisePack", PACK_UNIT);
 
@@ -489,12 +513,12 @@ public final class DUWater {
         u1f(prog, "du_Reflectivity", DUWaterData.reflectivity);
         u1f(prog, "du_BiomeTint", DUWaterData.biomeTint);
 
-        // Refraction source (fsh-only, unit 9; sampler-object unbind — see the pack note above).
+        // Refraction source (fsh-only; sampler-object unbind — see the pack note above).
         if (colorReadyThisFrame && colorCopyGlId != 0) {
-            GlStateManager._activeTexture(GL_TEXTURE0 + COLOR_UNIT);
-            GlStateManager._bindTexture(colorCopyGlId);
+            org.lwjgl.opengl.GL13C.glActiveTexture(GL_TEXTURE0 + COLOR_UNIT);
+            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, colorCopyGlId);
             GL33C.glBindSampler(COLOR_UNIT, 0);
-            GlStateManager._activeTexture(GL_TEXTURE0);
+            org.lwjgl.opengl.GL13C.glActiveTexture(GL_TEXTURE0);
         }
         u1i(prog, "du_OpaqueColor", COLOR_UNIT);
         u1f(prog, "du_RefractEnabled",

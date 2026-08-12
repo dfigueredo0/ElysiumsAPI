@@ -66,7 +66,37 @@ public final class DUSkyPipelines {
 
     public static final RenderPipeline STARFIELD = build("du_sky_stars", "du_sky_stars", BlendFunction.ADDITIVE);
     public static final RenderPipeline NEBULA = build("du_sky_nebula", "du_sky_nebula", BlendFunction.ADDITIVE);
-    public static final RenderPipeline ATMOSPHERE = build("du_sky_atmosphere", "du_sky_atmosphere", BlendFunction.TRANSLUCENT);
+    /** P3-2: samples the sky-view LUT (needs the DUAtmo params UBO alongside the layer UBOs). */
+    public static final RenderPipeline ATMOSPHERE = base("du_sky_atmosphere", "du_sky_atmosphere", BlendFunction.TRANSLUCENT)
+            .withUniform("DUAtmo", UniformType.UNIFORM_BUFFER)
+            .withSampler("SkyViewSampler")
+            .build();
+
+    // P3-2 LUT generation passes (fullscreen, no blend — each fully overwrites its small target).
+    private static RenderPipeline.Builder lutGen(String name) {
+        return RenderPipeline.builder(RenderPipelines.POST_PROCESSING_SNIPPET)
+                .withLocation(Identifier.fromNamespaceAndPath(ElysiumAPI.MODID, "pipeline/" + name))
+                .withVertexShader(Identifier.withDefaultNamespace("core/screenquad"))
+                .withFragmentShader(Identifier.fromNamespaceAndPath(ElysiumAPI.MODID, "core/" + name))
+                .withUniform("DUAtmo", UniformType.UNIFORM_BUFFER)
+                .withColorTargetState(ColorTargetState.DEFAULT)   // no blend, write all
+                .withDepthStencilState(NO_DEPTH);
+    }
+
+    public static final RenderPipeline ATMO_TRANSMITTANCE = lutGen("du_atmo_transmittance").build();
+    public static final RenderPipeline ATMO_MULTISCATTER = lutGen("du_atmo_multiscatter")
+            .withSampler("TransSampler")
+            .build();
+    public static final RenderPipeline ATMO_SKYVIEW = lutGen("du_atmo_skyview")
+            .withSampler("TransSampler")
+            .withSampler("MsSampler")
+            .build();
+    /** Slice 2: aerial-perspective atlas (needs the frame's ray matrix from DUSkyView). */
+    public static final RenderPipeline ATMO_AERIAL = lutGen("du_atmo_aerial")
+            .withUniform("DUSkyView", UniformType.UNIFORM_BUFFER)
+            .withSampler("TransSampler")
+            .withSampler("MsSampler")
+            .build();
     public static final RenderPipeline TEXTURE_ADDITIVE = buildSampled("du_sky_tex_add", "du_sky_texture", BlendFunction.ADDITIVE);
     public static final RenderPipeline TEXTURE_ALPHA = buildSampled("du_sky_tex_alpha", "du_sky_texture", BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA);
     public static final RenderPipeline CUBEMAP_ADDITIVE = buildSampled("du_sky_cube_add", "du_sky_cubemap", BlendFunction.ADDITIVE);
@@ -90,6 +120,10 @@ public final class DUSkyPipelines {
         event.registerPipeline(STARFIELD);
         event.registerPipeline(NEBULA);
         event.registerPipeline(ATMOSPHERE);
+        event.registerPipeline(ATMO_TRANSMITTANCE);
+        event.registerPipeline(ATMO_MULTISCATTER);
+        event.registerPipeline(ATMO_SKYVIEW);
+        event.registerPipeline(ATMO_AERIAL);
         event.registerPipeline(TEXTURE_ADDITIVE);
         event.registerPipeline(TEXTURE_ALPHA);
         event.registerPipeline(CUBEMAP_ADDITIVE);

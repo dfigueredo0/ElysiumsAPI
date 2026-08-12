@@ -20,7 +20,7 @@ import java.nio.ByteBuffer;
  * <p>Layout (96 bytes): {@code uPrevViewProj} (mat4, 64) — previous frame's
  * {@code projection * viewRotation} (both camera-relative, matching the {@link DUViewData}
  * capture convention); {@code uCamDelta} (vec4, 16) — {@code currentCamPos - previousCamPos}
- * in world space (w unused); {@code uParams} (vec4, 16) — {@code (blendFactor,
+ * in world space (w = velocity G-buffer usable this frame); {@code uParams} (vec4, 16) — {@code (blendFactor,
  * clipGamma, historyValid, waterDamp)}.</p>
  *
  * <p>{@link #setFrame} must be called every frame (even while disabled) right after the camera
@@ -60,6 +60,8 @@ public final class DUTaaData {
      * per frame by the mixin, before the jitter is folded into the projection matrix.
      */
     public static void advanceJitter(int width, int height) {
+        prevJitterXv = jitterX;
+        prevJitterYv = jitterY;
         jitterFrame = (jitterFrame + 1) & 1023;
         float px = fract(jitterFrame * 0.7548776662F) - 0.5F;   // R2 low-discrepancy sequence
         float py = fract(jitterFrame * 0.5698402910F) - 0.5F;
@@ -108,6 +110,44 @@ public final class DUTaaData {
         return enabled ? (float) ((frameCounter * 0.61803398875) % 1.0) : 0.0F;
     }
 
+    // ---- P3-1 velocity: the last COMPLETED frame's capture, read at terrain-draw time -------------
+    // (During frame N's terrain draw, currViewProj/prev* still hold frame N-1's setFrame values.)
+
+    /** The last captured frame's {@code proj * viewRotation} (prev-camera-relative, jitter included). */
+    public static Matrix4f lastCapturedViewProj() {
+        return currViewProj;
+    }
+
+    /** True once a frame has been captured (the velocity binds are meaningless before). */
+    public static boolean hasCapture() {
+        return havePrev;
+    }
+
+    public static double lastCamX() {
+        return prevX;
+    }
+
+    public static double lastCamY() {
+        return prevY;
+    }
+
+    public static double lastCamZ() {
+        return prevZ;
+    }
+
+    // Previous frame's jitter (stashed by nextJitter before it advances), for the velocity
+    // write's jitter-delta correction — both stored matrices carry their own frame's jitter.
+    private static float prevJitterXv = 0.0F;
+    private static float prevJitterYv = 0.0F;
+
+    public static float prevJitterX() {
+        return prevJitterXv;
+    }
+
+    public static float prevJitterY() {
+        return prevJitterYv;
+    }
+
     public static void setFrame(Matrix4fc projection, Matrix4fc viewRotation, Vec3 camPos) {
         frameCounter = (frameCounter + 1) & 0xFFFF;
         prevViewProj.set(currViewProj);
@@ -141,14 +181,16 @@ public final class DUTaaData {
     /**
      * Upload for this frame's resolve pass. {@code historyValid} gates the very first blend;
      * {@code waterMaskUsable} is whether the bound water G-buffer holds fresh mask data this frame
-     * (otherwise the damp factor is forced to 1 = no-op, so a stale/absent mask never damps).
+     * (otherwise the damp factor is forced to 1 = no-op, so a stale/absent mask never damps);
+     * {@code velocityUsable} (rides {@code uCamDelta.w}) is whether the bound velocity G-buffer
+     * holds fresh terrain motion vectors this frame.
      */
-    public static void upload(boolean historyValid, boolean waterMaskUsable) {
+    public static void upload(boolean historyValid, boolean waterMaskUsable, boolean velocityUsable) {
         ensure();
         cpu.clear();
         prevViewProj.get(0, cpu);            // absolute write, column-major
         cpu.position(64);
-        cpu.putFloat(deltaX).putFloat(deltaY).putFloat(deltaZ).putFloat(0.0F);
+        cpu.putFloat(deltaX).putFloat(deltaY).putFloat(deltaZ).putFloat(velocityUsable ? 1.0F : 0.0F);
         cpu.putFloat(blendFactor);
         cpu.putFloat(clipGamma);
         cpu.putFloat(historyValid ? 1.0F : 0.0F);

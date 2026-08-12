@@ -6,11 +6,13 @@ import org.lwjgl.opengl.GL30C;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Coerce;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import studio.elysium.api.render.post.DUEntityNormals;
 
+import java.util.Collection;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.function.Supplier;
@@ -60,8 +62,29 @@ public class GlCommandEncoderNormalScopeMixin {
                 // entity pipelines; essential for the translucent cloud pipeline).
                 GL30C.glDisablei(GL_BLEND, 1);
             }
+            // Record the pipeline for the vanilla-backend terrain uniform delivery. The program is
+            // NOT bound yet here (trySetup applies pipeline state first, then glUseProgram) — the
+            // actual binds happen at trySetup RETURN below.
+            DUEntityNormals.onApplyPipelineState(pipeline);
         } catch (Throwable ignored) {
             // never let normal scoping disturb pipeline state
+        }
+    }
+
+    /**
+     * Draw setup complete (program bound, vanilla samplers applied). Deliver the vanilla-backend
+     * terrain feature uniforms — the analogue of the Sodium {@code begin} TAIL binds. RETURN (not
+     * TAIL) so every successful exit path is covered; gated on the setup actually succeeding.
+     */
+    @Inject(method = "trySetup", at = @At("RETURN"), require = 0)
+    private void elysiumapi$bindTerrainUniforms(@Coerce Object renderPass, Collection<String> dynamicUniforms,
+                                                   CallbackInfoReturnable<Boolean> cir) {
+        try {
+            if (cir.getReturnValueZ()) {
+                DUEntityNormals.onDrawSetup();
+            }
+        } catch (Throwable ignored) {
+            // never let uniform delivery disturb the draw
         }
     }
 }

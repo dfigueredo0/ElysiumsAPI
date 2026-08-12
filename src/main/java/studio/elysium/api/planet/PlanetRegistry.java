@@ -56,7 +56,7 @@ public final class PlanetRegistry {
         try {
             Files.createDirectories(dir);
         } catch (IOException e) {
-            ElysiumAPI.LOGGER.error("[Dragon Universe] Could not create planets dir {}", dir, e);
+            ElysiumAPI.LOGGER.error("[Elysium's API] Could not create planets dir {}", dir, e);
             loaded = true;
             return;
         }
@@ -64,20 +64,20 @@ public final class PlanetRegistry {
         try (Stream<Path> files = Files.list(dir)) {
             files.filter(p -> p.toString().endsWith(".json")).forEach(PlanetRegistry::loadOne);
         } catch (IOException e) {
-            ElysiumAPI.LOGGER.error("[Dragon Universe] Failed listing planets dir {}", dir, e);
+            ElysiumAPI.LOGGER.error("[Elysium's API] Failed listing planets dir {}", dir, e);
         }
         loaded = true;
-        ElysiumAPI.LOGGER.info("[Dragon Universe] Loaded {} planet definition(s).", PLANETS.size());
+        ElysiumAPI.LOGGER.info("[Elysium's API] Loaded {} planet definition(s).", PLANETS.size());
     }
 
     private static void loadOne(Path path) {
         try (Reader reader = Files.newBufferedReader(path)) {
             JsonElement json = JsonParser.parseReader(reader);
             PlanetDef.CODEC.parse(JsonOps.INSTANCE, json)
-                    .resultOrPartial(err -> ElysiumAPI.LOGGER.error("[Dragon Universe] Bad planet JSON {}: {}", path, err))
+                    .resultOrPartial(err -> ElysiumAPI.LOGGER.error("[Elysium's API] Bad planet JSON {}: {}", path, err))
                     .ifPresent(def -> PLANETS.put(def.id(), def));
         } catch (Exception e) {
-            ElysiumAPI.LOGGER.error("[Dragon Universe] Failed reading planet {}", path, e);
+            ElysiumAPI.LOGGER.error("[Elysium's API] Failed reading planet {}", path, e);
         }
     }
 
@@ -86,13 +86,13 @@ public final class PlanetRegistry {
         PLANETS.put(def.id(), def);
         Path path = fileFor(def.id());
         PlanetDef.CODEC.encodeStart(JsonOps.INSTANCE, def)
-                .resultOrPartial(err -> ElysiumAPI.LOGGER.error("[Dragon Universe] Cannot encode planet {}: {}", def.id(), err))
+                .resultOrPartial(err -> ElysiumAPI.LOGGER.error("[Elysium's API] Cannot encode planet {}: {}", def.id(), err))
                 .ifPresent(json -> {
                     try {
                         Files.createDirectories(path.getParent());
                         Files.writeString(path, GSON.toJson(json));
                     } catch (IOException e) {
-                        ElysiumAPI.LOGGER.error("[Dragon Universe] Failed writing planet {}", path, e);
+                        ElysiumAPI.LOGGER.error("[Elysium's API] Failed writing planet {}", path, e);
                     }
                 });
     }
@@ -103,7 +103,7 @@ public final class PlanetRegistry {
         try {
             Files.deleteIfExists(fileFor(id));
         } catch (IOException e) {
-            ElysiumAPI.LOGGER.error("[Dragon Universe] Failed deleting planet {}", id, e);
+            ElysiumAPI.LOGGER.error("[Elysium's API] Failed deleting planet {}", id, e);
         }
     }
 

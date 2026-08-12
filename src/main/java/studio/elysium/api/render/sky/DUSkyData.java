@@ -63,8 +63,12 @@ public final class DUSkyData {
         // Sky FX (P2-10): sun/moon disc + aurora params, appended vec4s — every other sky shader
         // declares the shorter std140 prefix and is unaffected. All values read from the
         // DUSkyRenderer statics (set per frame before this upload).
-        viewCpu.putFloat(DUSkyRenderer.sunColor.x).putFloat(DUSkyRenderer.sunColor.y)
-                .putFloat(DUSkyRenderer.sunColor.z)
+        // P3-2 slice 3: the disc carries the atmosphere's transmittance (white at noon, red at
+        // sunset, gone below the horizon). (1,1,1) while the LUT system is off — old look. One
+        // frame of lag (prepare runs after this upload) is invisible on a sun-speed clock.
+        Vector3f st = DUAtmosphereLuts.sunTransmittance;
+        viewCpu.putFloat(DUSkyRenderer.sunColor.x * st.x).putFloat(DUSkyRenderer.sunColor.y * st.y)
+                .putFloat(DUSkyRenderer.sunColor.z * st.z)
                 .putFloat((float) Math.toRadians(DUSkyRenderer.sunRadiusDeg));
         viewCpu.putFloat(DUSkyRenderer.sunEdgeSoftness).putFloat(DUSkyRenderer.sunGlow)
                 .putFloat(0f).putFloat(0f);

@@ -1,6 +1,5 @@
 package studio.elysium.api.render.core;
 
-import com.mojang.blaze3d.opengl.GlStateManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.BlockStateModelSet;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
@@ -57,8 +56,11 @@ import java.util.Set;
  * renderer and every other pass are untouched.</p>
  */
 public final class DUMaterialAtlas {
-    /** Texture unit on Sodium's terrain program (water 6/7, foliage 8 — stay clear). */
-    private static final int ATLAS_UNIT = 9;
+    // Unit 20 in the DU raw-GL block (12-14 shadow, 15 foliage, 16-19 water, 21 sun map): outside
+    // GlStateManager's tracked 0-11 range, bound raw. The old unit 9 collided with DUWater's
+    // refraction color copy — toggling the atlas visibly changed water transparency because
+    // whichever bound last owned the unit for BOTH samplers.
+    private static final int ATLAS_UNIT = 20;
 
     // Material class IDs (stored as byte/255 in the R8 texture; shader compares round(r*255)).
     public static final int MAT_DEFAULT = 0;
@@ -156,7 +158,7 @@ public final class DUMaterialAtlas {
         } catch (Throwable t) {
             if (!warnedBuild) {
                 warnedBuild = true;
-                ElysiumAPI.LOGGER.warn("[Dragon Universe] Material atlas build failed; material system disabled.", t);
+                ElysiumAPI.LOGGER.warn("[Elysium's API] Material atlas build failed; material system disabled.", t);
             }
             enabled = false;
             return 0;
@@ -232,9 +234,10 @@ public final class DUMaterialAtlas {
                 atlasGlId = GL11C.glGenTextures();
             }
             // Build on our own unit; reset unpack state (animated-sprite uploads leave row-length set —
-            // the same mid-session-rebuild stride bug DUFoliage hit).
-            GlStateManager._activeTexture(GL13_TEXTURE0 + ATLAS_UNIT);
-            GlStateManager._bindTexture(atlasGlId);
+            // the same mid-session-rebuild stride bug DUFoliage hit). RAW GL: GlStateManager only
+            // tracks units 0-11 — unit 20 through it throws AIOOBE.
+            org.lwjgl.opengl.GL13C.glActiveTexture(GL13_TEXTURE0 + ATLAS_UNIT);
+            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, atlasGlId);
             GL11C.glPixelStorei(GL11C.GL_UNPACK_ROW_LENGTH, 0);
             GL11C.glPixelStorei(GL11C.GL_UNPACK_SKIP_ROWS, 0);
             GL11C.glPixelStorei(GL11C.GL_UNPACK_SKIP_PIXELS, 0);
@@ -245,8 +248,8 @@ public final class DUMaterialAtlas {
             GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_WRAP_T, GL12C.GL_CLAMP_TO_EDGE);
             GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, 0, GL30C.GL_R8, aw, ah, 0,
                     GL11C.GL_RED, GL11C.GL_UNSIGNED_BYTE, buf);
-            GlStateManager._activeTexture(GL13_TEXTURE0);
-            ElysiumAPI.LOGGER.info("[Dragon Universe] Material atlas built: {}x{}, {} classified sprites.",
+            org.lwjgl.opengl.GL13C.glActiveTexture(GL13_TEXTURE0);
+            ElysiumAPI.LOGGER.info("[Elysium's API] Material atlas built: {}x{}, {} classified sprites.",
                     aw, ah, merged.size());
         } finally {
             MemoryUtil.memFree(buf);
@@ -287,9 +290,12 @@ public final class DUMaterialAtlas {
         if (!on) {
             return;
         }
-        GlStateManager._activeTexture(GL13_TEXTURE0 + ATLAS_UNIT);
-        GlStateManager._bindTexture(id);
-        GlStateManager._activeTexture(GL13_TEXTURE0);
+        // RAW GL on the untracked unit; sampler-object slot cleared so a leftover GpuSampler never
+        // overrides the atlas's NEAREST params.
+        org.lwjgl.opengl.GL13C.glActiveTexture(GL13_TEXTURE0 + ATLAS_UNIT);
+        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, id);
+        org.lwjgl.opengl.GL13C.glActiveTexture(GL13_TEXTURE0);
+        org.lwjgl.opengl.GL33C.glBindSampler(ATLAS_UNIT, 0);
         u1i(prog, "du_MaterialAtlas", ATLAS_UNIT);
         u1f(prog, "du_IceFogDensity", iceFogDensity);
         u1f(prog, "du_IceAlphaMin", iceAlphaMin);

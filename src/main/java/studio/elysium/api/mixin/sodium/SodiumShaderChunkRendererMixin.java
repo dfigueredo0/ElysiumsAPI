@@ -15,8 +15,8 @@ import studio.elysium.api.render.core.DUSsrData;
 import studio.elysium.api.render.post.DUEmissiveBuffer;
 import studio.elysium.api.render.core.DUWaterData;
 import studio.elysium.api.render.post.DUNormalBuffer;
-import studio.elysium.api.render.post.DUPlanarReflection;
-import studio.elysium.api.render.post.DUShadowPass;
+import studio.elysium.api.render.backend.SodiumTerrainBackend;
+import studio.elysium.api.render.post.DUVelocityBuffer;
 import studio.elysium.api.render.post.DUWaterGbuffer;
 import studio.elysium.api.render.water.DUWater;
 import studio.elysium.api.render.foliage.DUFoliage;
@@ -54,6 +54,16 @@ public class SodiumShaderChunkRendererMixin {
     @Unique
     private static boolean elysiumapi$emissiveAttached = false;
     @Unique
+    private static int elysiumapi$velocityIndex = -1;   // draw-buffer index while attached, -1 = detached
+    @Unique
+    private static final int[] elysiumapi$BASE_C0 = { 0x8CE0 };                    // color only
+    @Unique
+    private static final int[] elysiumapi$BASE_C0_N1 = { 0x8CE0, 0x8CE1 };          // + normals
+    @Unique
+    private static final int[] elysiumapi$BASE_C0_N1_E3 = { 0x8CE0, 0x8CE1, 0x8CE3 }; // + emissive
+    @Unique
+    private static final int[] elysiumapi$BASE_C0_W2 = { 0x8CE0, 0x8CE2 };          // + water gbuf
+    @Unique
     private static Method elysiumapi$isTranslucent;
     @Unique
     private static boolean elysiumapi$reflectFailed = false;
@@ -61,17 +71,14 @@ public class SodiumShaderChunkRendererMixin {
     /**
      * Redirect terrain depth into the DU shadow map during the sun's-eye re-invoke. Runs at the same
      * {@code begin} TAIL the normals MRT uses (FBO bound, state applied), but binds our own depth-only
-     * FBO instead — see {@link DUShadowPass}. Only fires while the re-invoke is active.
+     * FBO instead — see {@link SodiumTerrainBackend}. Only fires while the re-invoke is active.
      */
     @Inject(method = "begin", at = @At("TAIL"), require = 0)
     private void elysiumapi$shadowBegin(@Coerce Object pass, @Coerce Object fog, @Coerce Object sampler,
                                             GpuBufferSlice fogBuffer, @Coerce Object texelBuffer,
                                             CallbackInfo ci) {
-        if (DUShadowPass.isActive()) {
-            DUShadowPass.onSodiumBegin();
-        }
-        if (DUPlanarReflection.isActive()) {
-            DUPlanarReflection.onSodiumBegin();
+        if (SodiumTerrainBackend.isActive()) {
+            SodiumTerrainBackend.onSodiumBegin();
         }
     }
 
@@ -79,8 +86,8 @@ public class SodiumShaderChunkRendererMixin {
     private void elysiumapi$attachNormals(@Coerce Object pass, @Coerce Object fog, @Coerce Object sampler,
                                             GpuBufferSlice fogBuffer, @Coerce Object texelBuffer,
                                               CallbackInfo ci) {
-        // During the sun's-eye / planar-reflection re-invokes another FBO is bound; never attach the normals MRT to it.
-        if (DUShadowPass.isActive() || DUPlanarReflection.isActive()
+        // During the sun's-eye re-invoke another FBO is bound; never attach the normals MRT to it.
+        if (SodiumTerrainBackend.isActive()
                 || elysiumapi$isTranslucent(pass) || !DUNormalBuffer.shouldCapture()) {
             return;
         }
@@ -94,7 +101,7 @@ public class SodiumShaderChunkRendererMixin {
         } catch (Throwable t) {
             elysiumapi$attached = false;
             DUNormalBuffer.markShaderFailed("MRT attach threw: " + t.getClass().getSimpleName());
-            ElysiumAPI.LOGGER.warn("[Dragon Universe] Geometry-normals MRT attach failed; disabling.", t);
+            ElysiumAPI.LOGGER.warn("[Elysium's API] Geometry-normals MRT attach failed; disabling.", t);
         }
     }
 
@@ -126,6 +133,33 @@ public class SodiumShaderChunkRendererMixin {
     }
 
     /**
+     * P3-1 velocity: widen the MRT with the motion-vector attachment ({@code COLOR_ATTACHMENT4})
+     * for the non-translucent passes. Runs after the normals/emissive attaches (declaration
+     * order), so the base draw-buffer set is whatever they established. Skipped during the
+     * sun's-eye re-invoke (different FBO/size).
+     */
+    @Inject(method = "begin", at = @At("TAIL"), require = 0)
+    private void elysiumapi$attachVelocityOpaque(@Coerce Object pass, @Coerce Object fog, @Coerce Object sampler,
+                                            GpuBufferSlice fogBuffer, @Coerce Object texelBuffer,
+                                            CallbackInfo ci) {
+        if (!elysiumapi$attached || !DUVelocityBuffer.shouldCapture()) {
+            return;
+        }
+        try {
+            RenderTarget main = Minecraft.getInstance().getMainRenderTarget();
+            if (main.width <= 0 || main.height <= 0) {
+                return;
+            }
+            int[] base = elysiumapi$emissiveAttached ? elysiumapi$BASE_C0_N1_E3 : elysiumapi$BASE_C0_N1;
+            DUVelocityBuffer.attach(main.width, main.height, base);
+            elysiumapi$velocityIndex = base.length;
+        } catch (Throwable t) {
+            elysiumapi$velocityIndex = -1;
+            DUVelocityBuffer.markShaderFailed("attach threw: " + t.getClass().getSimpleName());
+        }
+    }
+
+    /**
      * Snapshot the opaque depth just before the <b>translucent</b> terrain pass draws, so the injected
      * water fragment (see {@link SodiumShaderLoaderMixin}) can read the geometry behind the surface.
      * HEAD = before Sodium binds its own FBO/program, so the copy doesn't disturb its state.
@@ -135,7 +169,7 @@ public class SodiumShaderChunkRendererMixin {
                                             GpuBufferSlice fogBuffer, @Coerce Object texelBuffer,
                                                   CallbackInfo ci) {
         // Skip during the sun's-eye colored re-invoke: the tint FBO is bound, not the main target.
-        if (DUShadowPass.isActive() || !elysiumapi$isTranslucent(pass) || !DUWaterData.enabled
+        if (SodiumTerrainBackend.isActive() || !elysiumapi$isTranslucent(pass) || !DUWaterData.enabled
                 || !DUWater.shaderReady()) {
             return;
         }
@@ -185,23 +219,6 @@ public class SodiumShaderChunkRendererMixin {
     }
 
     /**
-     * Planar reflection sampling: bind the reflection texture + knobs at the translucent
-     * {@code begin} TAIL (water/ice fragments consume it).
-     */
-    @Inject(method = "begin", at = @At("TAIL"), require = 0)
-    private void elysiumapi$bindPlanar(@Coerce Object pass, @Coerce Object fog, @Coerce Object sampler,
-                                            GpuBufferSlice fogBuffer, @Coerce Object texelBuffer,
-                                            CallbackInfo ci) {
-        if (DUShadowPass.isActive() || DUPlanarReflection.isActive() || !elysiumapi$isTranslucent(pass)) {
-            return;
-        }
-        try {
-            DUPlanarReflection.bindSamplerUniforms();
-        } catch (Throwable ignored) {
-        }
-    }
-
-    /**
      * Material atlas: bind the material-class texture + knobs at EVERY pass's {@code begin}
      * TAIL — the emissive tag reads it in opaque/cutout, the ice branch in translucent, and the
      * shared program means one bind covers all. Missing uniforms are silent no-ops.
@@ -220,7 +237,7 @@ public class SodiumShaderChunkRendererMixin {
     /**
      * Bind the colored-shadow flags onto the terrain program at the translucent {@code begin} TAIL.
      * Runs on every translucent pass so {@code du_ShadowPass} is reliably 0 for the normal water draw
-     * and 1 only inside the nested tint re-invoke — see {@link DUShadowPass#bindColoredShadowUniforms}.
+     * and 1 only inside the nested tint re-invoke — see {@link SodiumTerrainBackend#bindColoredShadowUniforms}.
      */
     @Inject(method = "begin", at = @At("TAIL"), require = 0)
     private void elysiumapi$bindColoredShadow(@Coerce Object pass, @Coerce Object fog, @Coerce Object sampler,
@@ -231,9 +248,9 @@ public class SodiumShaderChunkRendererMixin {
             // Bound EVERY pass: the shared program keeps last pass's uniforms, so without a fresh
             // per-pass flag the opaque pass inherits du_SunShadowOn=1 with a one-frame-stale
             // camera-relative du_SunVP — draw-time shadows on opaque ice that slide with movement.
-            DUShadowPass.bindTranslucentPassFlag(translucent);
+            SodiumTerrainBackend.bindTranslucentPassFlag(translucent);
             if (translucent) {
-                DUShadowPass.bindColoredShadowUniforms();
+                SodiumTerrainBackend.bindColoredShadowUniforms();
             }
         } catch (Throwable ignored) {
         }
@@ -251,7 +268,7 @@ public class SodiumShaderChunkRendererMixin {
         // never attach the screen-size water G-buffer during the colored shadow re-invoke — the
         // bound FBO is the shadow-resolution tint target, so a mismatched-size COLOR_ATTACHMENT2 would make
         // it incomplete and silently drop every translucent tint write (empty colored-shadow map).
-        if (DUShadowPass.isActive() || !elysiumapi$isTranslucent(pass) || !DUSsrData.enabled
+        if (SodiumTerrainBackend.isActive() || !elysiumapi$isTranslucent(pass) || !DUSsrData.enabled
                 || !DUWater.shaderReady()) {
             return;
         }
@@ -269,14 +286,68 @@ public class SodiumShaderChunkRendererMixin {
         }
     }
 
+    /**
+     * P3-1 velocity on the <b>translucent</b> pass (water verts need it most). Runs after the
+     * water-gbuf attach; base set = [color] or [color, gbuf]. Blending on the velocity index is
+     * disabled inside {@code attach} (the pass alpha-blends only its color output).
+     */
+    @Inject(method = "begin", at = @At("TAIL"), require = 0)
+    private void elysiumapi$attachVelocityTranslucent(@Coerce Object pass, @Coerce Object fog, @Coerce Object sampler,
+                                            GpuBufferSlice fogBuffer, @Coerce Object texelBuffer,
+                                            CallbackInfo ci) {
+        if (SodiumTerrainBackend.isActive() || !elysiumapi$isTranslucent(pass)
+                || !DUVelocityBuffer.shouldCapture()) {
+            return;
+        }
+        try {
+            RenderTarget main = Minecraft.getInstance().getMainRenderTarget();
+            if (main.width <= 0 || main.height <= 0) {
+                return;
+            }
+            int[] base = elysiumapi$waterGbufAttached ? elysiumapi$BASE_C0_W2 : elysiumapi$BASE_C0;
+            DUVelocityBuffer.attach(main.width, main.height, base);
+            elysiumapi$velocityIndex = base.length;
+        } catch (Throwable t) {
+            elysiumapi$velocityIndex = -1;
+            DUVelocityBuffer.markShaderFailed("attach threw: " + t.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * P3-1 velocity: bind the reprojection uniforms (prev view-proj, camera delta, jitter delta,
+     * prev animated-path times) onto the terrain program at EVERY pass's {@code begin} TAIL —
+     * the shared program means one bind covers opaque/cutout/translucent, and du_VelEnabled is
+     * refreshed to 0 whenever capture is off. Missing uniforms are silent no-ops.
+     */
+    @Inject(method = "begin", at = @At("TAIL"), require = 0)
+    private void elysiumapi$bindVelocity(@Coerce Object pass, @Coerce Object fog, @Coerce Object sampler,
+                                            GpuBufferSlice fogBuffer, @Coerce Object texelBuffer,
+                                            CallbackInfo ci) {
+        try {
+            DUVelocityBuffer.bindUniforms();
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** Restore the main FBO after the sun's-eye depth draw (end HEAD = our FBO still bound). */
     @Inject(method = "end", at = @At("HEAD"), require = 0)
     private void elysiumapi$shadowEnd(@Coerce Object pass, CallbackInfo ci) {
-        if (DUShadowPass.isActive()) {
-            DUShadowPass.onSodiumEnd();
+        if (SodiumTerrainBackend.isActive()) {
+            SodiumTerrainBackend.onSodiumEnd();
         }
-        if (DUPlanarReflection.isActive()) {
-            DUPlanarReflection.onSodiumEnd();
+    }
+
+    @Inject(method = "end", at = @At("HEAD"), require = 0)
+    private void elysiumapi$detachVelocity(@Coerce Object pass, CallbackInfo ci) {
+        if (elysiumapi$velocityIndex < 0) {
+            return;
+        }
+        int idx = elysiumapi$velocityIndex;
+        elysiumapi$velocityIndex = -1;
+        try {
+            DUVelocityBuffer.detach(idx);
+        } catch (Throwable t) {
+            ElysiumAPI.LOGGER.warn("[Elysium's API] Velocity G-buffer detach failed.", t);
         }
     }
 

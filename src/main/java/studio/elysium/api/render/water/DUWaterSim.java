@@ -357,7 +357,7 @@ public final class DUWaterSim {
         } catch (Throwable t) {
             if (!warnedOnce) {
                 warnedOnce = true;
-                ElysiumAPI.LOGGER.warn("[Dragon Universe] Ripple sim step failed; disabling ripples. Water "
+                ElysiumAPI.LOGGER.warn("[Elysium's API] Ripple sim step failed; disabling ripples. Water "
                         + "surface and the rest of the stack are unaffected.", t);
             }
             DUWaterData.rippleEnabled = false;

@@ -32,7 +32,7 @@ public final class DUIrisCompat {
         return loaded;
     }
 
-    // Cached poll: shaderPackActive() sits in hot per-pass paths (Sodium begin hooks, shadow/planar
+    // Cached poll: shaderPackActive() sits in hot per-pass paths (Sodium begin hooks, shadow
     // isEnabled), so the reflective invoke is throttled to ~4Hz. Pack toggles trigger a full Iris
     // shader reload anyway — sub-second gate latency is invisible.
     private static boolean cachedActive;
@@ -88,7 +88,7 @@ public final class DUIrisCompat {
             irisApiInstance = api.getMethod("getInstance").invoke(null);
             isShaderPackInUse = api.getMethod("isShaderPackInUse");
         } catch (Throwable t) {
-            ElysiumAPI.LOGGER.warn("[Dragon Universe] Iris is loaded but its v0 API could not be "
+            ElysiumAPI.LOGGER.warn("[Elysium's API] Iris is loaded but its v0 API could not be "
                     + "reflected; assuming no shaderpack active (DU look stack stays on).", t);
         }
     }

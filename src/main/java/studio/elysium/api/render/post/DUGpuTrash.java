@@ -19,7 +19,7 @@ import java.util.ArrayList;
  * frames later — long after ImGui has finished drawing the frame that referenced it. {@link #tick()}
  * must be pumped once per frame (see {@code DUWorldRenderer}).</p>
  */
-final class DUGpuTrash {
+public final class DUGpuTrash {
     /** Frames to keep a retired resource alive before closing. ImGui draws within 1 frame; 3 is safe. */
     private static final int TTL_FRAMES = 3;
 
@@ -40,7 +40,7 @@ final class DUGpuTrash {
     private DUGpuTrash() {}
 
     /** Park a texture and/or its view for delayed closing. Either may be null. */
-    static void retire(GpuTexture texture, GpuTextureView view) {
+    public static void retire(GpuTexture texture, GpuTextureView view) {
         if (texture == null && view == null) {
             return;
         }

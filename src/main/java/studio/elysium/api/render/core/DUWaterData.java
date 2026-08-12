@@ -48,7 +48,7 @@ public final class DUWaterData {
     public static float fresnelF0 = 0.10F;
     /** Schlick exponent: 5.0 is physical, lower broadens the reflective band toward mid angles. */
     public static float fresnelPow = 3.0F;
-    /** Master gloss dial: scales the WHOLE fresnel (planar blend, glint, SSR gbuf) — F0 only
+    /** Master gloss dial: scales the WHOLE fresnel (glint, SSR gbuf) — F0 only
      *  sets the Schlick floor and barely moves the visible mid/grazing sheen. */
     public static float reflectivity = 0.65F;
     /** How strongly the biome water tint (via the sprite's v_Color) colours the refraction

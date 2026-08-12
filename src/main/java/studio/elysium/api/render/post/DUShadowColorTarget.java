@@ -138,7 +138,7 @@ public final class DUShadowColorTarget {
             if (status != GL_FRAMEBUFFER_COMPLETE) {
                 if (!warned) {
                     warned = true;
-                    ElysiumAPI.LOGGER.warn("[Dragon Universe] Shadow tint FBO incomplete (0x{}); colored "
+                    ElysiumAPI.LOGGER.warn("[Elysium's API] Shadow tint FBO incomplete (0x{}); colored "
                             + "shadows disabled (opaque shadows unaffected).", Integer.toHexString(status));
                 }
                 close();
@@ -149,7 +149,7 @@ public final class DUShadowColorTarget {
         } catch (Throwable t) {
             if (!warned) {
                 warned = true;
-                ElysiumAPI.LOGGER.warn("[Dragon Universe] Shadow tint target alloc failed; colored shadows "
+                ElysiumAPI.LOGGER.warn("[Elysium's API] Shadow tint target alloc failed; colored shadows "
                         + "disabled (opaque shadows unaffected).", t);
             }
             close();

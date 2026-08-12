@@ -85,9 +85,9 @@ public final class DUImGui {
         INITIALIZED = true;
         try {
             ImGuiMCEvents.INSTANCE.preRenderImGuiEvent(DUImGui::drawAll);
-            ElysiumAPI.LOGGER.info("[Dragon Universe] ImGui debug overlay initialized.");
+            ElysiumAPI.LOGGER.info("[Elysium's API] ImGui debug overlay initialized.");
         } catch (Throwable t) {
-            ElysiumAPI.LOGGER.warn("[Dragon Universe] ImGui debug overlay initialization failed.", t);
+            ElysiumAPI.LOGGER.warn("[Elysium's API] ImGui debug overlay initialization failed.", t);
         }
     }
 
